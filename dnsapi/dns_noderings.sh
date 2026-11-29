@@ -9,6 +9,7 @@ Options:
  NODERINGS_TTL TTL of new TXT records. Default "120".
  NODERINGS_Api API base URL. Default "https://api.noderings.com".
 Author: Shaygun
+Issues: github.com/acmesh-official/acme.sh/issues/7451
 '
 
 NODERINGS_Api_Default="https://api.noderings.com"
