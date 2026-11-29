@@ -141,7 +141,7 @@ _noderings_get_root() {
     _noderings_http_error "Listing DNS zones failed"
     return 1
   fi
-  zones=$(printf "%s" "$response" | _normalizeJson)
+  zones=$(printf "%s" "$response" | _noderings_json)
 
   i=1
   while true; do
@@ -183,7 +183,7 @@ _noderings_get_txt() {
   fi
   # The name filter matches substrings, so pick the set whose name is exactly ours.
   escaped=$(_noderings_regex_escape "$_nr_rr")
-  set_json=$(printf "%s" "$response" | _normalizeJson | _egrep_o "\"name\":\"$escaped\",\"type\":\"TXT\",\"ttl\":[^,]*,\"rdata\":\[[^]]*\]" | _head_n 1)
+  set_json=$(printf "%s" "$response" | _noderings_json | _egrep_o "\"name\":\"$escaped\",\"type\":\"TXT\",\"ttl\":[^,]*,\"rdata\":\[[^]]*\]" | _head_n 1)
   _debug2 set_json "$set_json"
   if [ -z "$set_json" ]; then
     return 0
@@ -218,12 +218,19 @@ _noderings_txt_token() {
   printf '"\\"%s\\""' "$1"
 }
 
+# _normalizeJson only drops spaces around ":". protojson (the API's JSON
+# encoder) may also put a space after "," and "[", so drop those too. A quote
+# inside a JSON string is always escaped, so this never touches values.
+_noderings_json() {
+  _normalizeJson | sed 's/, *"/,"/g; s/\[ *"/["/g'
+}
+
 _noderings_regex_escape() {
   printf "%s" "$1" | sed 's/[].[*^$\\]/\\&/g'
 }
 
 _noderings_http_error() {
-  message=$(printf "%s" "$response" | _normalizeJson | _egrep_o "\"message\":\"[^\"]*\"" | _head_n 1 | cut -d '"' -f 4)
+  message=$(printf "%s" "$response" | _noderings_json | _egrep_o "\"message\":\"[^\"]*\"" | _head_n 1 | cut -d '"' -f 4)
   if [ -n "$message" ]; then
     _err "$1 (HTTP $_nr_code): $message"
   else
