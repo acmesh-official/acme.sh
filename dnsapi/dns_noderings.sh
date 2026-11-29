@@ -199,7 +199,9 @@ _noderings_get_txt() {
 # Writes the TXT set at _nr_rr. $2 is one JSON string per line.
 _noderings_put_txt() {
   ttl="$1"
-  rdata=$(printf "%s\n" "$2" | sed '/^$/d' | paste -s -d , -)
+  # Join the lines with ",". JSON strings never hold a raw newline. (Not paste:
+  # some BusyBox builds lack it.)
+  rdata=$(printf "%s\n" "$2" | sed '/^$/d' | tr '\n' ',' | sed 's/,$//')
   rr_json=$(printf "%s" "$_nr_rr" | sed 's/\\/\\\\/g' | sed 's/"/\\"/g')
   body="{\"record\":{\"name\":\"$rr_json\",\"type\":\"TXT\",\"ttl\":$ttl,\"rdata\":[$rdata]}}"
   if ! _noderings_api PUT "/v1/dns/zones/$_nr_zone_id/records" "$body"; then
@@ -268,7 +270,7 @@ _noderings_api() {
       return 1
     fi
     case "$_nr_code" in
-    429 | 502 | 503 | 504)
+    429 | 500 | 502 | 503 | 504 | 520 | 521 | 522 | 523 | 524)
       if [ "$attempt" -ge 3 ]; then
         return 0
       fi
