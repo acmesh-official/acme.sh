@@ -6,6 +6,7 @@ Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_site_eu
 Options:
  SITE_EU_API_KEY API key with the permission domains.dns.acme_challenge
  SITE_EU_API_URL API address. Optional. Default "https://backend.site.eu/v2".
+Issues: github.com/acmesh-official/acme.sh/issues/7456
 '
 
 SITE_EU_API_URL_DEFAULT="https://backend.site.eu/v2"
