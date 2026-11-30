@@ -6544,7 +6544,7 @@ $_authorizations_map"
     return 1
   fi
 
-  echo "$response" | _strip_blank_lines >"$CERT_PATH"
+  printf '%s\n' "$response" | _pem_certs_only >"$CERT_PATH"
   _split_cert_chain "$CERT_PATH" "$CERT_FULLCHAIN_PATH" "$CA_CERT_PATH"
   if [ -z "$_preferred_chain" ]; then
     _preferred_chain=$(_readcaconf DEFAULT_PREFERRED_CHAIN)
@@ -6571,7 +6571,7 @@ $_authorizations_map"
         _relcert="$CERT_PATH.alt"
         _relfullchain="$CERT_FULLCHAIN_PATH.alt"
         _relca="$CA_CERT_PATH.alt"
-        echo "$response" | _strip_blank_lines >"$_relcert"
+        printf '%s\n' "$response" | _pem_certs_only >"$_relcert"
         _split_cert_chain "$_relcert" "$_relfullchain" "$_relca"
         if [ "$DEBUG" ]; then
           _debug "rel chain issuers: " "$(_get_chain_issuers "$_relfullchain")"
@@ -6813,6 +6813,41 @@ _strip_blank_lines() {
   #bracket set and silently stops matching the blank lines
   _sbl_tab="$(printf '\t')"
   sed "/^[ $_sbl_tab]*\$/d"
+}
+
+#Keep CA-supplied text outside certificate blocks from reaching deploy hooks.
+_pem_certs_only() {
+  _pco_cr="$(printf '\r')"
+  _pco_cert=""
+  while IFS= read -r _pco_line || [ -n "$_pco_line" ]; do
+    _pco_no_cr=""
+    while [ "${_pco_line#*"$_pco_cr"}" != "$_pco_line" ]; do
+      _pco_no_cr="$_pco_no_cr${_pco_line%%"$_pco_cr"*}"
+      _pco_line="${_pco_line#*"$_pco_cr"}"
+    done
+    _pco_line="$_pco_no_cr$_pco_line"
+
+    case "$_pco_line" in
+    "$BEGIN_CERT")
+      _pco_cert="$BEGIN_CERT"
+      ;;
+    "$END_CERT")
+      if [ -n "$_pco_cert" ] && [ "$_pco_cert" != "$BEGIN_CERT" ]; then
+        printf '%s\n' "$_pco_cert" "$END_CERT" || return 1
+      fi
+      _pco_cert=""
+      ;;
+    "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=]*)
+      _pco_cert=""
+      ;;
+    *)
+      if [ -n "$_pco_cert" ]; then
+        _pco_cert="$_pco_cert
+$_pco_line"
+      fi
+      ;;
+    esac
+  done
 }
 
 _split_cert_chain() {
