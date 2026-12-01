@@ -23,7 +23,7 @@ Author: Michal Kowalczuk
 #   GET    https://api.dreamhost.com/v1/tasks/{taskId}
 #          Returns {"status":"scheduled|success|failure|died|killed|canceled",...}
 
-DH_API_V1_BASE="https://api.dreamhost.com"
+DH_API_V1_BASE="${DH_API_V1_BASE:-https://api.dreamhost.com}"
 DH_API_V1_MAX_POLL=60   # maximum poll attempts (~300 s at 5 s each)
 DH_API_V1_POLL_SLEEP=5  # seconds between task status polls
 
@@ -163,10 +163,11 @@ _dh_v1_extract_canonical_value() {
   _json="$1"
   _want="$2"
 
-  # Flatten to one line, split records on },{, find the one containing our value,
-  # then extract the "value":"..." field from it.
+  # Flatten to one line, normalise spacing around : to remove spaces, split
+  # records on },{, find the one containing our value, then extract "value".
   printf '%s' "${_json}" \
     | tr -d '\n\r' \
+    | sed 's/": "/":"/g; s/": {/":{/g' \
     | sed 's/},{/}\n{/g' \
     | grep '"type":"TXT"' \
     | grep "\"${_want}\"" \
