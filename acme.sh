@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 
-VER=3.1.7
+VER=3.1.8
 
 PROJECT_NAME="acme.sh"
 
@@ -1572,9 +1572,10 @@ _toPkcs() {
   else
     ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" -certfile "$_cca"
   fi
-  if [ "$?" = "0" ]; then
-    _savedomainconf "Le_PFXPassword" "$pfxPassword" "base64"
+  if [ "$?" != "0" ]; then
+    return 1
   fi
+  _savedomainconf "Le_PFXPassword" "$pfxPassword" "base64"
 
 }
 
@@ -1588,9 +1589,10 @@ _toPkcs8() {
   else
     ${ACME_OPENSSL_BIN:-openssl} pkcs8 -topk8 -inform PEM -outform PEM -nocrypt -in "$_ckey" -out "$_cpkcs8"
   fi
-  if [ "$?" = "0" ]; then
-    _savedomainconf "Le_PKCS8Password" "$pkcs8Password" "base64"
+  if [ "$?" != "0" ]; then
+    return 1
   fi
+  _savedomainconf "Le_PKCS8Password" "$pkcs8Password" "base64"
 
 }
 
@@ -1607,11 +1609,11 @@ toPkcs() {
 
   _initpath "$domain" "$_isEcc"
 
-  _toPkcs "$CERT_PFX_PATH" "$CERT_KEY_PATH" "$CERT_PATH" "$CA_CERT_PATH" "$pfxPassword"
-
-  if [ "$?" = "0" ]; then
-    _info "Success, PFX has been exported to: $CERT_PFX_PATH"
+  if ! _toPkcs "$CERT_PFX_PATH" "$CERT_KEY_PATH" "$CERT_PATH" "$CA_CERT_PATH" "$pfxPassword"; then
+    _err "Cannot export the PFX file: $CERT_PFX_PATH"
+    return 1
   fi
+  _info "Success, PFX has been exported to: $CERT_PFX_PATH"
 
 }
 
@@ -1629,11 +1631,11 @@ toPkcs8() {
 
   _initpath "$domain" "$_isEcc"
 
-  _toPkcs8 "$CERT_PKCS8_PATH" "$CERT_KEY_PATH" "$pkcs8Password"
-
-  if [ "$?" = "0" ]; then
-    _info "Success, $CERT_PKCS8_PATH"
+  if ! _toPkcs8 "$CERT_PKCS8_PATH" "$CERT_KEY_PATH" "$pkcs8Password"; then
+    _err "Cannot export the PKCS8 file: $CERT_PKCS8_PATH"
+    return 1
   fi
+  _info "Success, $CERT_PKCS8_PATH"
 
 }
 
@@ -6542,7 +6544,7 @@ $_authorizations_map"
     return 1
   fi
 
-  echo "$response" | _strip_blank_lines >"$CERT_PATH"
+  printf '%s\n' "$response" | _pem_certs_only >"$CERT_PATH"
   _split_cert_chain "$CERT_PATH" "$CERT_FULLCHAIN_PATH" "$CA_CERT_PATH"
   if [ -z "$_preferred_chain" ]; then
     _preferred_chain=$(_readcaconf DEFAULT_PREFERRED_CHAIN)
@@ -6569,7 +6571,7 @@ $_authorizations_map"
         _relcert="$CERT_PATH.alt"
         _relfullchain="$CERT_FULLCHAIN_PATH.alt"
         _relca="$CA_CERT_PATH.alt"
-        echo "$response" | _strip_blank_lines >"$_relcert"
+        printf '%s\n' "$response" | _pem_certs_only >"$_relcert"
         _split_cert_chain "$_relcert" "$_relfullchain" "$_relca"
         if [ "$DEBUG" ]; then
           _debug "rel chain issuers: " "$(_get_chain_issuers "$_relfullchain")"
@@ -6770,13 +6772,17 @@ $_authorizations_map"
   #convert to pkcs12
   Le_PFXPassword="$(_readdomainconf Le_PFXPassword)"
   if [ "$Le_PFXPassword" ]; then
-    _toPkcs "$CERT_PFX_PATH" "$CERT_KEY_PATH" "$CERT_PATH" "$CA_CERT_PATH" "$Le_PFXPassword"
+    if ! _toPkcs "$CERT_PFX_PATH" "$CERT_KEY_PATH" "$CERT_PATH" "$CA_CERT_PATH" "$Le_PFXPassword"; then
+      _err "Cannot export the PFX file: $CERT_PFX_PATH"
+    fi
   fi
 
   #convert to pkcs8
   Le_PKCS8Password="$(_readdomainconf Le_PKCS8Password)"
   if [ "$Le_PKCS8Password" ]; then
-    _toPkcs8 "$CERT_PKCS8_PATH" "$CERT_KEY_PATH" "$Le_PKCS8Password"
+    if ! _toPkcs8 "$CERT_PKCS8_PATH" "$CERT_KEY_PATH" "$Le_PKCS8Password"; then
+      _err "Cannot export the PKCS8 file: $CERT_PKCS8_PATH"
+    fi
   fi
 
   if [ "$_real_cert$_real_key$_real_ca$_reload_cmd$_real_fullchain" ]; then
@@ -6807,6 +6813,41 @@ _strip_blank_lines() {
   #bracket set and silently stops matching the blank lines
   _sbl_tab="$(printf '\t')"
   sed "/^[ $_sbl_tab]*\$/d"
+}
+
+#Keep CA-supplied text outside certificate blocks from reaching deploy hooks.
+_pem_certs_only() {
+  _pco_cr="$(printf '\r')"
+  _pco_cert=""
+  while IFS= read -r _pco_line || [ -n "$_pco_line" ]; do
+    _pco_no_cr=""
+    while [ "${_pco_line#*"$_pco_cr"}" != "$_pco_line" ]; do
+      _pco_no_cr="$_pco_no_cr${_pco_line%%"$_pco_cr"*}"
+      _pco_line="${_pco_line#*"$_pco_cr"}"
+    done
+    _pco_line="$_pco_no_cr$_pco_line"
+
+    case "$_pco_line" in
+    "$BEGIN_CERT")
+      _pco_cert="$BEGIN_CERT"
+      ;;
+    "$END_CERT")
+      if [ -n "$_pco_cert" ] && [ "$_pco_cert" != "$BEGIN_CERT" ]; then
+        printf '%s\n' "$_pco_cert" "$END_CERT" || return 1
+      fi
+      _pco_cert=""
+      ;;
+    "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=]*)
+      _pco_cert=""
+      ;;
+    *)
+      if [ -n "$_pco_cert" ]; then
+        _pco_cert="$_pco_cert
+$_pco_line"
+      fi
+      ;;
+    esac
+  done
 }
 
 _split_cert_chain() {
