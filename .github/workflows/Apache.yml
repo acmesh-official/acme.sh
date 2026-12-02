@@ -48,4 +48,4 @@ jobs:
       run: cd .. && git clone --depth=1 https://github.com/acmesh-official/acmetest.git  && cp -r acme.sh acmetest/
     - name: Run acmetest
       # Name the variables: sudo-rs (ubuntu-26.04) ignores a bare --preserve-env
-      run: cd ../acmetest && sudo --preserve-env=TestingDomain,TEST_ACME_Server,HTTPS_INSECURE,TEST_LOCAL,TEST_CA,TEST_APACHE,CASE ./letest.sh
+      run: cd ../acmetest && sudo --preserve-env=TestingDomain,TEST_ACME_Server,HTTPS_INSECURE,TEST_LOCAL,TEST_CA,TEST_APACHE,CASE,CI,GITHUB_REF ./letest.sh

@@ -105,6 +105,6 @@ jobs:
     - name: Run acmetest
       run: |
           cd ../acmetest \
-          && sudo --preserve-env=TEST_LOCAL,TEST_ACME_Server,CA_ECDSA,CA,CA_EMAIL,NO_ECC_384,TEST_PREFERRED_CHAIN,NO_REVOKE,TEST_IPCERT,TestingDomain,ACME_USE_WGET ./letest.sh
+          && sudo --preserve-env=TEST_LOCAL,TEST_ACME_Server,CA_ECDSA,CA,CA_EMAIL,NO_ECC_384,TEST_PREFERRED_CHAIN,NO_REVOKE,TEST_IPCERT,TestingDomain,ACME_USE_WGET,CI,GITHUB_REF ./letest.sh
 
 
