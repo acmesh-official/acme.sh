@@ -8063,6 +8063,23 @@ remove() {
   fi
 }
 
+#code body
+#Whether the CA's answer to {"status":"deactivated"} posted to an authorization
+#says the authorization is deactivated. RFC 8555 sec 7.5.2: "If the server
+#accepts the deactivation, it should reply with a 200 (OK) status code and the
+#updated contents of the authorization object." _send_signed_request returns 0
+#on an HTTP error too, so check the code, and match the status member, not the
+#bare word, so an error body that only mentions it does not count.
+_is_deactivated_response() {
+  case "$1" in
+  2??) ;;
+  *)
+    return 1
+    ;;
+  esac
+  _contains "$2" '"status": *"deactivated"'
+}
+
 #domain vtype
 _deactivate() {
   _d_domain="$1"
@@ -8102,6 +8119,10 @@ _deactivate() {
 
   authzUri="$_authorizations_seg"
   _debug2 "authzUri" "$authzUri"
+  if ! _is_safe_url "$authzUri"; then
+    _err "Invalid authorization url from the CA: $authzUri"
+    return 1
+  fi
   if ! _send_signed_request "$authzUri"; then
     _err "Error making GET request for authz."
     _err "_authorizations_seg" "$_authorizations_seg"
@@ -8110,6 +8131,15 @@ _deactivate() {
     _on_issue_err "$_post_hook"
     return 1
   fi
+  #_send_signed_request returns 0 on an HTTP error too; an error body has no
+  #valid challenge and must not be taken for a pending authorization
+  case "$code" in
+  2??) ;;
+  *)
+    _err "Error getting the authorization, code $code: $response"
+    return 1
+    ;;
+  esac
 
   response="$(echo "$response" | _normalizeJson)"
   _debug2 response "$response"
@@ -8117,29 +8147,17 @@ _deactivate() {
 
   entries="$(echo "$response" | tr '][' '==' | _egrep_o "challenges\": *=[^=]*=" | tr '}{' '\n\n' | grep "\"status\": *\"valid\"")"
   if [ -z "$entries" ]; then
-    _info "No valid entries found."
-    if [ -z "$thumbprint" ]; then
-      thumbprint="$(__calc_account_thumbprint)"
+    #No valid challenge: the CA gave the new order a new, pending authorization
+    #instead of reusing a valid one. Deactivate it as it is. Left pending, the
+    #next order reuses it, and ZeroSSL then answers that order's authz polls
+    #with "Retry-After: 86400".
+    _info "No valid entries found, deactivating the pending authorization."
+    if _send_signed_request "$authzUri" "{\"status\":\"deactivated\"}" && _is_deactivated_response "$code" "$response"; then
+      _info "Successfully deactivated!"
+      return 0
     fi
-    _debug "Trigger validation."
-    vtype="$(_getIdType "$_d_domain")"
-    # Fix for empty error objects in response which mess up the original code, adapted from fix suggested here: https://github.com/acmesh-official/acme.sh/issues/4933#issuecomment-1870499018
-    entry="$(echo "$response" | sed s/'"error":{}'/'"error":null'/ | _egrep_o '[^{]*"type":"'$vtype'"[^}]*')"
-    _debug entry "$entry"
-    if [ -z "$entry" ]; then
-      _err "$d: Cannot get domain token"
-      return 1
-    fi
-    token="$(echo "$entry" | _egrep_o '"token":"[^"]*' | cut -d : -f 2 | tr -d '"')"
-    _debug token "$token"
-
-    uri="$(echo "$entry" | _egrep_o "\"$_URL_NAME\":\"[^\"]*" | cut -d : -f 2,3 | tr -d '"')"
-    _debug uri "$uri"
-
-    keyauthorization="$token.$thumbprint"
-    _debug keyauthorization "$keyauthorization"
-    __trigger_validation "$uri" "$keyauthorization"
-
+    _err "Could not deactivate the pending authorization, code $code: $response"
+    return 1
   fi
 
   _d_i=0
@@ -8171,11 +8189,13 @@ _deactivate() {
 
     _djson="{\"status\":\"deactivated\"}"
 
-    if _send_signed_request "$authzUri" "$_djson" && _contains "$response" '"deactivated"'; then
+    #the POST goes to the authorization, not the challenge: one is enough
+    if _send_signed_request "$authzUri" "$_djson" && _is_deactivated_response "$code" "$response"; then
       _info "Successfully deactivated $_vtype."
+      return 0
     else
-      _err "Could not deactivate $_vtype."
-      break
+      _err "Could not deactivate $_vtype, code $code: $response"
+      return 1
     fi
 
   done
