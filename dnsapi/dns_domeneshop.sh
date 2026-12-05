@@ -26,7 +26,7 @@ dns_domeneshop_add() {
   if [ -z "$DOMENESHOP_Token" ] || [ -z "$DOMENESHOP_Secret" ]; then
     DOMENESHOP_Token=""
     DOMENESHOP_Secret=""
-    _err "You need to spesify a Domeneshop/Domainnameshop API Token and Secret."
+    _err "You need to specify a Domeneshop/Domainnameshop API Token and Secret."
     return 1
   fi
 
@@ -57,7 +57,7 @@ dns_domeneshop_rm() {
   if [ -z "$DOMENESHOP_Token" ] || [ -z "$DOMENESHOP_Secret" ]; then
     DOMENESHOP_Token=""
     DOMENESHOP_Secret=""
-    _err "You need to spesify a Domeneshop/Domainnameshop API Token and Secret."
+    _err "You need to specify a Domeneshop/Domainnameshop API Token and Secret."
     return 1
   fi
 
