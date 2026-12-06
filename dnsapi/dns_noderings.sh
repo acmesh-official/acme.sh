@@ -14,6 +14,8 @@ Issues: github.com/acmesh-official/acme.sh/issues/7451
 
 NODERINGS_Api_Default="https://api.noderings.com"
 NODERINGS_TTL_Default=120
+_nr_nl='
+'
 
 ########  Public functions #####################
 
@@ -34,10 +36,12 @@ dns_noderings_add() {
   fi
 
   token=$(_noderings_txt_token "$txtvalue")
-  if printf "%s\n" "$_nr_values" | grep -qxF -- "$token"; then
+  case "$_nr_nl$_nr_values$_nr_nl" in
+  *"$_nr_nl$token$_nr_nl"*)
     _info "TXT record already present"
     return 0
-  fi
+    ;;
+  esac
   if [ -n "$_nr_values" ]; then
     values=$(printf "%s\n%s\n" "$_nr_values" "$token")
   else
@@ -68,11 +72,18 @@ dns_noderings_rm() {
   fi
 
   token=$(_noderings_txt_token "$txtvalue")
-  if ! printf "%s\n" "$_nr_values" | grep -qxF -- "$token"; then
+  case "$_nr_nl$_nr_values$_nr_nl" in
+  *"$_nr_nl$token$_nr_nl"*) ;;
+  *)
     _info "TXT record not present, nothing to remove"
     return 0
-  fi
-  values=$(printf "%s\n" "$_nr_values" | grep -vxF -- "$token")
+    ;;
+  esac
+  values=$(printf "%s\n" "$_nr_values" | while IFS= read -r _nr_line; do
+    if [ "$_nr_line" != "$token" ]; then
+      printf "%s\n" "$_nr_line"
+    fi
+  done)
 
   if [ -z "$values" ]; then
     rr=$(printf "%s" "$_nr_rr" | _url_encode)
@@ -120,14 +131,18 @@ _noderings_init() {
   NODERINGS_Api=$(printf "%s" "$NODERINGS_Api" | sed 's#/*$##')
 
   NODERINGS_TTL="${NODERINGS_TTL:-$(_readaccountconf_mutable NODERINGS_TTL)}"
-  if [ -z "$NODERINGS_TTL" ]; then
+  case "$NODERINGS_TTL" in
+  "")
     NODERINGS_TTL="$NODERINGS_TTL_Default"
-  elif [ -n "$(printf "%s" "$NODERINGS_TTL" | tr -d '0-9')" ]; then
+    ;;
+  *[!0-9]*)
     _err "NODERINGS_TTL must be a number of seconds"
     return 1
-  else
+    ;;
+  *)
     _saveaccountconf_mutable NODERINGS_TTL "$NODERINGS_TTL"
-  fi
+    ;;
+  esac
   return 0
 }
 
