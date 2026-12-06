@@ -1196,6 +1196,29 @@ _isEccKey() {
     [ "$_length" != "8192" ]
 }
 
+#keylength
+#Prints the key length that replaces a deprecated one, nothing otherwise.
+#ec-256: Let's Encrypt recommends ACME clients default to 384 bit ECDSA keys,
+#https://letsencrypt.org/2026/12/03/crypto-algorithms
+#openssl also takes the P-256 curve names, a cert signed from a CSR saves the OID name.
+_keylength_replacement() {
+  case "$1" in
+  ec-256 | prime256v1 | secp256r1 | P-256) echo "ec-384" ;;
+  esac
+}
+
+#keylength  option-name
+#A deprecated key length is refused unless '--force' is given.
+_check_keylength() {
+  _ckl_new="$(_keylength_replacement "$1")"
+  if [ "$_ckl_new" ] && [ -z "$FORCE" ]; then
+    _err "$2 $1 is no longer recommended, please use $_ckl_new instead."
+    _err "Add '--force' if you really want to use $1."
+    return 1
+  fi
+  return 0
+}
+
 # _createkey  2048|ec-256   file
 _createkey() {
   length="$1"
@@ -1669,6 +1692,10 @@ _create_account_key() {
     _info "Account key exists, skipping"
     return 0
   else
+    #every command that registers an account gets here, not only the ones _process checks
+    if ! _check_keylength "$length" "--accountkeylength"; then
+      return 1
+    fi
     #generate account key
     if _createkey "$length" "$ACCOUNT_KEY_PATH"; then
       _info "Account key creation OK."
@@ -5700,6 +5727,10 @@ issue() {
   fi
 
   export Le_Next_Domain_Key="$CERT_KEY_PATH.next"
+  #the length of the key the cert is issued for, and the key to stage
+  _active_key_length="$_key_length"
+  _staged_key=""
+  _key_pinned=""
   if [ -f "$CSR_PATH" ] && [ ! -f "$CERT_KEY_PATH" ]; then
     _info "Signing from existing CSR."
   else
@@ -5712,11 +5743,37 @@ issue() {
     fi
     _debug "Read key length: $_key"
     if [ ! -f "$CERT_KEY_PATH" ] || [ "$_key_length" != "$_key" ] || [ "$Le_ForceNewDomainKey" = "1" ]; then
-      if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ]; then
+      #older versions made the pre-generated key with the domain key length
+      _next_key_length="$(_readdomainconf Le_NextKeylength)"
+      if [ -z "$_next_key_length" ]; then
+        _next_key_length="$_key"
+      fi
+      #A renewal uses the pre-generated key even when the key length changes, it may be
+      #published already (TLSA). The new length goes to the next pre-generated key.
+      if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ] && { [ "$_ACME_IS_RENEW" ] || [ "$_next_key_length" = "$_key_length" ]; }; then
         _info "Using pre-generated key: $Le_Next_Domain_Key"
         cat "$Le_Next_Domain_Key" >"$CERT_KEY_PATH"
         echo "" >"$Le_Next_Domain_Key"
+        _active_key_length="$_next_key_length"
+        if [ "$_active_key_length" != "$_key_length" ]; then
+          _info "The pre-generated key is $_active_key_length, the next one will be $_key_length."
+        fi
+      elif [ "$_ACME_IS_RENEW" ] && [ -s "$CERT_KEY_PATH" ] && [ "$_key_length" != "$_key" ]; then
+        #A renewal that changes the key length keeps the current key and its length in the
+        #conf until the new cert is here, so a failed renewal leaves a matching key and cert.
+        _staged_key="$CERT_KEY_PATH.new"
+        _info "Creating a new $_key_length domain key: $_staged_key"
+        if ! _createkey "$_key_length" "$_staged_key"; then
+          _err "Error creating domain key."
+          _clearup
+          _on_issue_err "$_post_hook"
+          return 1
+        fi
       else
+        if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ]; then
+          #not used now, keep its length known after the domain key length changes
+          _savedomainconf "Le_NextKeylength" "$_next_key_length"
+        fi
         if ! createDomainKey "$_main_domain" "$_key_length"; then
           _err "Error creating domain key."
           _clearup
@@ -5735,6 +5792,11 @@ issue() {
         _err "Cannot pre-generate domain key"
         return 1
       fi
+      _savedomainconf "Le_NextKeylength" "$_key_length"
+    fi
+    #a deprecated key length got here only with '--force': keep it on renewal
+    if [ "$(_keylength_replacement "$_key_length")" ]; then
+      _key_pinned="1"
     fi
     _keyusage="$_extended_key_usage"
     if [ "$Le_API" = "$CA_GOOGLE" ] || [ "$Le_API" = "$CA_GOOGLE_TEST" ]; then
@@ -5744,7 +5806,7 @@ issue() {
         _keyusage="serverAuth"
       fi
     fi
-    if ! _createcsr "$_main_domain" "$_alt_domains" "$CERT_KEY_PATH" "$CSR_PATH" "$DOMAIN_SSL_CONF" "" "$_keyusage"; then
+    if ! _createcsr "$_main_domain" "$_alt_domains" "${_staged_key:-$CERT_KEY_PATH}" "$CSR_PATH" "$DOMAIN_SSL_CONF" "" "$_keyusage"; then
       _err "Error creating CSR."
       _clearup
       _on_issue_err "$_post_hook"
@@ -5757,7 +5819,18 @@ issue() {
     fi
   fi
 
-  _savedomainconf "Le_Keylength" "$_key_length"
+  #a staged key saves its length when it replaces the current key
+  if [ -z "$_staged_key" ]; then
+    _savedomainconf "Le_Keylength" "$_active_key_length"
+  fi
+  #a cert signed from the user's own CSR keeps its key length anyway, see renew()
+  if [ -z "$_ACME_IS_RENEW" ]; then
+    if [ "$_key_pinned" ]; then
+      _savedomainconf "Le_KeepKeylength" "1"
+    else
+      _cleardomainconf "Le_KeepKeylength"
+    fi
+  fi
 
   vlist="$Le_Vlist"
   _cleardomainconf "Le_Vlist"
@@ -6603,6 +6676,13 @@ $_authorizations_map"
     return 1
   fi
 
+  #the new cert is for the staged key, it replaces the current key now
+  if [ "$_staged_key" ]; then
+    cat "$_staged_key" >"$CERT_KEY_PATH"
+    rm -f "$_staged_key"
+    _savedomainconf "Le_Keylength" "$_key_length"
+  fi
+
   if [ "$Le_LinkCert" ]; then
     _info "$(__green "Cert success.")"
     cat "$CERT_PATH"
@@ -7043,6 +7123,20 @@ renew() {
   Le_Keylength="$(_readdomainconf Le_Keylength)"
   if [ -z "$Le_Keylength" ]; then
     Le_Keylength=2048
+  fi
+  #Move a deprecated key length to its replacement with a new key, unless it
+  #was forced at issue time. Only the conf may set the flag, not a variable
+  #inherited from the environment.
+  #A cert signed from the user's own CSR has no key here to replace.
+  unset Le_KeepKeylength
+  _ren_keylength="$(_keylength_replacement "$Le_Keylength")"
+  if [ "$_ren_keylength" ] && [ "$(_readdomainconf Le_KeepKeylength)" != "1" ]; then
+    if [ -f "$CSR_PATH" ] && [ ! -f "$CERT_KEY_PATH" ]; then
+      _info "The cert is signed from your own CSR, keeping its $Le_Keylength key."
+    else
+      _info "The $Le_Keylength key is no longer recommended, moving to $_ren_keylength."
+      Le_Keylength="$_ren_keylength"
+    fi
   fi
   if [ "$CA_LETSENCRYPT_V2" = "$Le_API" ]; then
     #letsencrypt doesn't support ocsp anymore
@@ -8932,7 +9026,7 @@ Parameters:
   --valid-from  <date-time>         Request the NotBefore field of the cert.
                                       See: $_VALIDITY_WIKI
 
-  -f, --force                       Force install, force cert renewal or override sudo restrictions.
+  -f, --force                       Force install, force cert renewal, override sudo restrictions or allow the ec-256 key length.
   --staging, --test                 Use staging server, for testing.
   --debug [0|1|2|3]                 Output debug info. Defaults to $DEBUG_LEVEL_DEFAULT if argument is omitted.
   --output-insecure                 Output all the sensitive messages.
@@ -8953,8 +9047,11 @@ Parameters:
 
   --dnssleep <seconds>              The time in seconds to wait for all the txt records to propagate in dns api mode.
                                       It's not necessary to use this by default, $PROJECT_NAME polls dns status by DOH automatically.
-  -k, --keylength <bits>            Specifies the domain key length: 2048, 3072, 4096, 8192 or ec-256 (default), ec-384, ec-521.
-  -ak, --accountkeylength <bits>    Specifies the account key length: 2048, 3072, 4096, 8192 or ec-256 (default), ec-384, ec-521.
+  -k, --keylength <bits>            Specifies the domain key length: 2048, 3072, 4096, 8192, ec-256, ec-384 or ec-521, default is $DEFAULT_DOMAIN_KEY_LENGTH.
+                                      ec-256 is no longer recommended and needs '--force'. A renewal moves an ec-256 cert to a new ec-384 key,
+                                      unless the cert was issued with '--keylength ec-256 --force' or signed from your own CSR.
+  -ak, --accountkeylength <bits>    Specifies the account key length: 2048, 3072, 4096, 8192, ec-256, ec-384 or ec-521, default is $DEFAULT_ACCOUNT_KEY_LENGTH.
+                                      ec-256 is no longer recommended and needs '--force'.
   --log [file]                      Specifies the log file. Defaults to \"$DEFAULT_LOG_FILE\" if argument is omitted.
   --log-level <1|2>                 Specifies the log level, default is $DEFAULT_LOG_LEVEL.
   --syslog <0|3|6|7>                Syslog level, 0: disable syslog, 3: error, 6: info, 7: debug.
@@ -10015,6 +10112,24 @@ _process() {
       return 1
     fi
   fi
+
+  #The commands that create a new key refuse a deprecated key length before
+  #they start, the others ignore --keylength. A renewal that registers a new
+  #account is checked in _create_account_key.
+  case "${_CMD}" in
+  issue | createDomainKey)
+    if ! _check_keylength "$_keylength" "--keylength"; then
+      return 1
+    fi
+    ;;
+  esac
+  case "${_CMD}" in
+  issue | signcsr | registeraccount | createAccountKey | updateaccountkey)
+    if ! _check_keylength "$_accountkeylength" "--accountkeylength"; then
+      return 1
+    fi
+    ;;
+  esac
 
   if [ "$DEBUG" ]; then
     version
