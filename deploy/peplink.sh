@@ -90,10 +90,10 @@ peplink_deploy() {
     return 1
   fi
 
-    _H1="Cookie: $auth_token"
+  _H1="Cookie: $auth_token"
   case "$PEPLINK_Scheme:$PEPLINK_Port" in
-    https:443 | http:80) _origin="$PEPLINK_Scheme://$PEPLINK_Hostname" ;;
-    *) _origin="$_base_url" ;;
+  https:443 | http:80) _origin="$PEPLINK_Scheme://$PEPLINK_Hostname" ;;
+  *) _origin="$_base_url" ;;
   esac
   _H2="Origin: $_origin"
   _H3="X-Requested-With: XMLHttpRequest"
