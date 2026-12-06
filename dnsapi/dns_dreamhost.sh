@@ -5,7 +5,7 @@ Site: DreamHost.com
 Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi#dns_dreamhost
 Options:
  DH_API_KEY API Key
-Issues: github.com/acmesh-official/acme.sh
+Issues: github.com/acmesh-official/acme.sh/issues/7447
 Author: RhinoLance, Trevor MacPhail <trevor@macphail.net>
 '
 
@@ -18,7 +18,7 @@ dns_dreamhost_add() {
   fulldomain="$(_idn "$1" | _lower_case)"
   txtvalue=$2
 
-  if ! validate "$fulldomain" "$txtvalue"; then
+  if ! _dreamhost_validate "$fulldomain" "$txtvalue"; then
     return 1
   fi
 
@@ -31,8 +31,8 @@ dns_dreamhost_add() {
   _debug _sub_domain "$_sub_domain"
 
   _info "Adding TXT record"
-  _record_name="$(_json_encode_str "$_sub_domain")"
-  _record_value="$(_json_encode_str "$txtvalue")"
+  _record_name="$_sub_domain"
+  _record_value="$txtvalue"
   _data="{\"records\":[{\"name\":\"$_record_name\",\"type\":\"TXT\",\"fields\":{\"content\":\"$_record_value\"}}]}"
 
   if ! _dreamhost_rest POST "/v1/dns/$_domain" "$_data"; then
@@ -56,7 +56,7 @@ dns_dreamhost_rm() {
   fulldomain="$(_idn "$1" | _lower_case)"
   txtvalue=$2
 
-  if ! validate "$fulldomain" "$txtvalue"; then
+  if ! _dreamhost_validate "$fulldomain" "$txtvalue"; then
     return 1
   fi
 
@@ -82,8 +82,8 @@ dns_dreamhost_rm() {
     return 0
   fi
 
-  _record_name="$(_json_encode_str "$_sub_domain")"
-  _record_value="$(_json_encode_str "$txtvalue")"
+  _record_name="$_sub_domain"
+  _record_value="$txtvalue"
   _data="{\"record\":{\"name\":\"$_record_name\",\"type\":\"TXT\",\"value\":\"$_record_value\"}}"
 
   if ! _dreamhost_rest DELETE "/v1/dns/$_domain" "$_data"; then
@@ -103,7 +103,7 @@ dns_dreamhost_rm() {
 ####################  Private functions below ##################################
 
 #check that we have a valid API Key
-validate() {
+_dreamhost_validate() {
   fulldomain=$1
   txtvalue=$2
 
@@ -147,8 +147,8 @@ _get_root() {
     # subdomain. NS records at the apex have their fully qualified domain set
     # to the zone name.
     if _dreamhost_rest GET "/v1/dns/$h?name=@&type=NS"; then
-      h_re=$(printf "%s" "$h" | sed 's/\./\\./g')
-      if _contains "$response" "\"domain\":\"$h_re\""; then
+      case "$response" in
+      *"\"domain\":\"$h\""*)
         _domain=$h
         if [ "$domain" = "$_domain" ]; then
           _sub_domain="@"
@@ -157,7 +157,8 @@ _get_root() {
           _sub_domain=$(printf "%s" "$domain" | cut -c "1-$cutlength")
         fi
         return 0
-      fi
+        ;;
+      esac
     else
       case "$_dreamhost_code" in
       401 | 403 | 429)
@@ -171,12 +172,6 @@ _get_root() {
     i=$(_math "$i" + 1)
   done
   return 1
-}
-
-# Escape a string for use inside a JSON string literal.
-# _json_encode appends an encoded newline, which is not part of the value.
-_json_encode_str() {
-  printf "%s" "$1" | _json_encode | sed 's/\\n$//'
 }
 
 #Usage: method path [data]
@@ -214,7 +209,7 @@ _dreamhost_rest() {
     return 1
   fi
 
-  response="$(printf "%s" "$response" | _normalizeJson)"
+  response="$(echo "$response" | _normalizeJson)"
   _debug2 response "$response"
 
   case "$_dreamhost_code" in
@@ -231,14 +226,6 @@ _dreamhost_rest() {
     _err "DreamHost API: rate limit exceeded. Try again later."
     ;;
   *)
-    if [ -z "$_dreamhost_code" ]; then
-      # No status line available (for example in a test harness). Error
-      # responses always carry a machine-readable "code" field.
-      if _contains "$response" "\"code\":\""; then
-        return 1
-      fi
-      return 0
-    fi
     _debug "DreamHost API answered HTTP $_dreamhost_code: $response"
     ;;
   esac
