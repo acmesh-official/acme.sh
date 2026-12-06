@@ -1504,12 +1504,14 @@ _readKeyLengthFromCSR() {
 
   _outcsr="$(${ACME_OPENSSL_BIN:-openssl} req -noout -text -in "$_csrfile" -config /dev/null)"
   _debug2 _outcsr "$_outcsr"
+  #no ^ in the patterns: the sed fallback of _egrep_o puts it after \(, where
+  #Oracle Solaris sed takes it as a literal and matches nothing
   if _contains "$_outcsr" "Public Key Algorithm: id-ecPublicKey"; then
     _debug "ECC CSR"
-    echo "$_outcsr" | tr "\t" " " | _egrep_o "^ *ASN1 OID:.*" | cut -d ':' -f 2 | tr -d ' '
+    echo "$_outcsr" | tr "\t" " " | _egrep_o "ASN1 OID:.*" | cut -d ':' -f 2 | tr -d ' '
   else
     _debug "RSA CSR"
-    _rkl="$(echo "$_outcsr" | tr "\t" " " | _egrep_o "^ *Public.Key:.*" | cut -d '(' -f 2 | cut -d ' ' -f 1)"
+    _rkl="$(echo "$_outcsr" | tr "\t" " " | _egrep_o "Public.Key:.*" | cut -d '(' -f 2 | cut -d ' ' -f 1)"
     if [ "$_rkl" ]; then
       echo "$_rkl"
     else
