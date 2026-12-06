@@ -419,6 +419,15 @@ _get_root() {
   i=1
   p=1
 
+  _domain_id=""
+  _domain=""
+  _sub_domain=""
+
+  if [ -z "$domain" ] || [ -z "$subscriptionId" ] || [ -z "$accesstoken" ]; then
+    _err "Missing domain, subscription ID, or access token"
+    return 1
+  fi
+
   _azure_set_zone_vars
 
   ## Ref: https://learn.microsoft.com/en-us/rest/api/dns/zones/list?view=rest-dns-2018-05-01&tabs=HTTP
@@ -429,33 +438,76 @@ _get_root() {
   ## https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-subscription-service-limits#azure-dns-limits
   ## The new limit is 250 Public DNS zones per subscription, while the old limit was only 100
   ##
-  _azure_rest GET "https://management.azure.com/subscriptions/$subscriptionId/providers/Microsoft.Network/$_azure_zone_type?\$top=500&api-version=$_azure_api_version" "" "$accesstoken"
-  # Find matching domain name in Json response
+  if ! _azure_rest GET "https://management.azure.com/subscriptions/$subscriptionId/providers/Microsoft.Network/$_azure_zone_type?\$top=500&api-version=$_azure_api_version" "" "$accesstoken"; then
+    _err "Failed to list Azure DNS zones"
+    return 1
+  fi
+
+  if [ "$_code" != "200" ]; then
+    _err "Failed to list Azure DNS zones: HTTP $_code"
+    return 1
+  fi
+
+  # Fail rather than accidentally selecting a zone from an incomplete list.
+  if _contains "$response" '"nextLink"'; then
+    _err "Azure DNS zone-list pagination is not supported"
+    return 1
+  fi
+
+  # Azure may escape forward slashes in resource IDs.
+  zone_ids=$(printf '%s\n' "$response" |
+    _json_decode |
+    _egrep_o '"id":"[^"]*"') || zone_ids=""
+
   while true; do
-    h=$(printf "%s" "$domain" | cut -d . -f "$i"-100)
+    h=$(printf '%s' "$domain" | cut -d . -f "$i"-100)
     _debug2 "Checking domain: $h"
+
     if [ -z "$h" ]; then
-      #not valid
-      _err "Invalid domain"
+      _err "No matching Azure DNS zone found"
       return 1
     fi
 
-    if _contains "$response" "\"name\":\"$h\"" >/dev/null; then
-      _domain_id=$(echo "$response" | _egrep_o "\\{\"id\":\"[^\"]*\\/$h\"" | head -n 1 | cut -d : -f 2 | tr -d \")
-      if [ "$_domain_id" ]; then
-        if [ "$i" = 1 ]; then
-          #create the record at the domain apex (@) if only the domain name was provided as --domain-alias
-          _sub_domain="@"
-        else
-          _sub_domain=$(echo "$domain" | cut -d . -f 1-"$p")
-        fi
-        _domain=$h
-        return 0
+    prefix="/subscriptions/$subscriptionId/resourceGroups/"
+    suffix="/providers/Microsoft.Network/$_azure_zone_type/$h"
+    match=""
+
+    while IFS= read -r field; do
+      id=$(printf '%s' "$field" | cut -d '"' -f 4)
+
+      case "$id" in
+        "$prefix"*"$suffix")
+          resource_group=${id%"$suffix"}
+          resource_group=${resource_group#"$prefix"}
+
+          # The resource group must be one nonempty path segment.
+          case "$resource_group" in
+            ""|*/*|*\\*) continue ;;
+          esac
+
+          if [ -n "$match" ]; then
+            _err "Multiple Azure DNS zone IDs match $h"
+            return 1
+          fi
+          match=$id
+          ;;
+      esac
+    done <<EOF
+$zone_ids
+EOF
+
+    if [ -n "$match" ]; then
+      _domain_id=$match
+      _domain=$h
+      if [ "$i" = 1 ]; then
+        _sub_domain="@"
+      else
+        _sub_domain=$(printf '%s' "$domain" | cut -d . -f 1-"$p")
       fi
-      return 1
+      return 0
     fi
+
     p=$i
     i=$(_math "$i" + 1)
   done
-  return 1
 }
