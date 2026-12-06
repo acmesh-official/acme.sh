@@ -325,7 +325,7 @@ _hetznercloud_extract_zone_from_list() {
   list_response=$(printf "%s" "${1}" | _normalizeJson)
   candidate="${2}"
   escaped_candidate=$(_hetznercloud_escape_regex "${candidate}")
-  printf "%s" "${list_response}" | _egrep_o "{[^{}]*\"name\":\"${escaped_candidate}\"[^{}]*}" | _head_n 1
+  printf "%s" "${list_response}" | _egrep_o "[{][^{}]*\"name\":\"${escaped_candidate}\"[^{}]*[}]" | _head_n 1
 }
 
 _hetznercloud_escape_regex() {
@@ -575,7 +575,7 @@ _hetznercloud_action_status_from_normalized() {
 
 _hetznercloud_action_error_from_normalized() {
   normalized="${1}"
-  error_section=$(printf "%s" "${normalized}" | _egrep_o '"error":{[^}]*}')
+  error_section=$(printf "%s" "${normalized}" | _egrep_o '"error":[{][^}]*[}]')
   if [ -z "${error_section}" ]; then
     return 1
   fi
