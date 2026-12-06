@@ -3319,19 +3319,57 @@ while True:
 _stopserver() {
   pid="$1"
   _debug "pid" "$pid"
-  if [ "$_serverproc_v6" ]; then
-    _debug "_serverproc_v6" "$_serverproc_v6"
-    kill $_serverproc_v6 >/dev/null 2>&1
-    _serverproc_v6=""
-  fi
-  if [ -z "$pid" ]; then
-    rm -f "$_SOCAT_ERR"
-    return
-  fi
-
-  kill $pid
+  _debug "_serverproc_v6" "$_serverproc_v6"
+  _killserverprocs $pid $_serverproc_v6
+  _stopserver_ret="$?"
+  _serverproc_v6=""
   rm -f "$_SOCAT_ERR"
+  return "$_stopserver_ret"
+}
 
+#pid [pid ...]
+#socat on HardenedBSD can start with SIGTERM blocked and then never exits on
+#it, keeping the port in use: send SIGKILL to whatever still runs 5s later.
+_killserverprocs() {
+  _ksp_pids=""
+  for _ksp_pid in "$@"; do
+    #only positive decimal pids: "kill 0" or "kill -1" would hit a whole group
+    case "$_ksp_pid" in
+    '' | 0* | *[!0-9]*)
+      _debug "Skip invalid server pid" "$_ksp_pid"
+      ;;
+    *)
+      _ksp_pids="$_ksp_pids $_ksp_pid"
+      ;;
+    esac
+  done
+  if [ -z "$_ksp_pids" ]; then
+    return 0
+  fi
+  kill $_ksp_pids >/dev/null 2>&1
+  _ksp_try=0
+  while true; do
+    _ksp_alive=""
+    for _ksp_pid in $_ksp_pids; do
+      if kill -0 "$_ksp_pid" >/dev/null 2>&1; then
+        _ksp_alive="$_ksp_alive $_ksp_pid"
+      fi
+    done
+    if [ -z "$_ksp_alive" ]; then
+      return 0
+    fi
+    if [ "$_ksp_try" -ge 8 ]; then
+      _err "Can not stop the server process:$_ksp_alive"
+      return 1
+    fi
+    if [ "$_ksp_try" -eq 5 ]; then
+      _debug "Still running after SIGTERM, sending SIGKILL" "$_ksp_alive"
+      kill -9 $_ksp_alive >/dev/null 2>&1
+    fi
+    _ksp_pids="$_ksp_alive"
+    _ksp_try="$(_math "$_ksp_try" + 1)"
+    sleep 1
+  done
 }
 
 # sleep sec
