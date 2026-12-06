@@ -91,8 +91,15 @@ peplink_deploy() {
   fi
 
   _H1="Cookie: $auth_token"
-  export _H1
+  case "$PEPLINK_Scheme:$PEPLINK_Port" in
+  https:443 | http:80) _origin="$PEPLINK_Scheme://$PEPLINK_Hostname" ;;
+  *) _origin="$_base_url" ;;
+  esac
+  _H2="Origin: $_origin"
+  _H3="X-Requested-With: XMLHttpRequest"
+  export _H1 _H2 _H3
   _debug2 H1 "${_H1}"
+  _debug2 H2 "${_H2}"
 
   # Now that we know the hostnameusername and password are good, save them
   _savedeployconf PEPLINK_Hostname "$PEPLINK_Hostname"
