@@ -9964,7 +9964,9 @@ _process() {
     --log | --logfile)
       _log="1"
       _logfile="$2"
-      if _startswith "$_logfile" '-'; then
+      #the file is optional: there is none to shift when --log is the last argument,
+      #an empty value is still taken, it means the default file
+      if [ "$#" -lt 2 ] || _startswith "$_logfile" '-'; then
         _logfile=""
       else
         shift
@@ -9980,7 +9982,8 @@ _process() {
       shift
       ;;
     --syslog)
-      if ! _startswith "$2" '-'; then
+      #the level is optional, as for --log
+      if [ "$#" -gt 1 ] && ! _startswith "$2" '-'; then
         _syslog="$2"
         shift
       fi
