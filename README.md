@@ -502,8 +502,8 @@ Just set the `keylength` to a valid, supported value.
 
 | Key Length | Description |
 |------------|-------------|
-| `ec-256` | prime256v1, "ECDSA P-256" ⭐ **Default** |
-| `ec-384` | secp384r1, "ECDSA P-384" |
+| `ec-256` | prime256v1, "ECDSA P-256" ⚠️ No longer recommended, needs `--force`. Renewal moves an `ec-256` cert to a new `ec-384` key, unless it was issued with `--force` or signed from your own CSR |
+| `ec-384` | secp384r1, "ECDSA P-384" ⭐ **Default** |
 | `ec-521` | secp521r1, "ECDSA P-521" ⚠️ Not supported by Let's Encrypt yet |
 | `2048` | RSA 2048-bit |
 | `3072` | RSA 3072-bit |

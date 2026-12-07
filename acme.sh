@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 
-VER=3.1.7
+VER=3.1.8
 
 PROJECT_NAME="acme.sh"
 
@@ -51,8 +51,8 @@ CA_SERVERS="$CA_ZEROSSL,$CA_LETSENCRYPT_V2,$CA_LETSENCRYPT_V2_TEST,$CA_SSLCOM_RS
 
 DEFAULT_USER_AGENT="$PROJECT_NAME/$VER ($PROJECT)"
 
-DEFAULT_ACCOUNT_KEY_LENGTH=ec-256
-DEFAULT_DOMAIN_KEY_LENGTH=ec-256
+DEFAULT_ACCOUNT_KEY_LENGTH=ec-384
+DEFAULT_DOMAIN_KEY_LENGTH=ec-384
 
 DEFAULT_OPENSSL_BIN="openssl"
 
@@ -547,7 +547,8 @@ _exists() {
   fi
 
   if eval type type >/dev/null 2>&1; then
-    eval type "$cmd" >/dev/null 2>&1
+    #quoted for eval: the name must not be parsed as shell code
+    eval 'type "$cmd"' >/dev/null 2>&1
   elif command >/dev/null 2>&1; then
     command -v "$cmd" >/dev/null 2>&1
   else
@@ -1195,6 +1196,29 @@ _isEccKey() {
     [ "$_length" != "8192" ]
 }
 
+#keylength
+#Prints the key length that replaces a deprecated one, nothing otherwise.
+#ec-256: Let's Encrypt recommends ACME clients default to 384 bit ECDSA keys,
+#https://letsencrypt.org/2026/12/03/crypto-algorithms
+#openssl also takes the P-256 curve names, a cert signed from a CSR saves the OID name.
+_keylength_replacement() {
+  case "$1" in
+  ec-256 | prime256v1 | secp256r1 | P-256) echo "ec-384" ;;
+  esac
+}
+
+#keylength  option-name
+#A deprecated key length is refused unless '--force' is given.
+_check_keylength() {
+  _ckl_new="$(_keylength_replacement "$1")"
+  if [ "$_ckl_new" ] && [ -z "$FORCE" ]; then
+    _err "$2 $1 is no longer recommended, please use $_ckl_new instead."
+    _err "Add '--force' if you really want to use $1."
+    return 1
+  fi
+  return 0
+}
+
 # _createkey  2048|ec-256   file
 _createkey() {
   length="$1"
@@ -1480,12 +1504,14 @@ _readKeyLengthFromCSR() {
 
   _outcsr="$(${ACME_OPENSSL_BIN:-openssl} req -noout -text -in "$_csrfile" -config /dev/null)"
   _debug2 _outcsr "$_outcsr"
+  #no ^ in the patterns: the sed fallback of _egrep_o puts it after \(, where
+  #Oracle Solaris sed takes it as a literal and matches nothing
   if _contains "$_outcsr" "Public Key Algorithm: id-ecPublicKey"; then
     _debug "ECC CSR"
-    echo "$_outcsr" | tr "\t" " " | _egrep_o "^ *ASN1 OID:.*" | cut -d ':' -f 2 | tr -d ' '
+    echo "$_outcsr" | tr "\t" " " | _egrep_o "ASN1 OID:.*" | cut -d ':' -f 2 | tr -d ' '
   else
     _debug "RSA CSR"
-    _rkl="$(echo "$_outcsr" | tr "\t" " " | _egrep_o "^ *Public.Key:.*" | cut -d '(' -f 2 | cut -d ' ' -f 1)"
+    _rkl="$(echo "$_outcsr" | tr "\t" " " | _egrep_o "Public.Key:.*" | cut -d '(' -f 2 | cut -d ' ' -f 1)"
     if [ "$_rkl" ]; then
       echo "$_rkl"
     else
@@ -1571,9 +1597,10 @@ _toPkcs() {
   else
     ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" -certfile "$_cca"
   fi
-  if [ "$?" = "0" ]; then
-    _savedomainconf "Le_PFXPassword" "$pfxPassword" "base64"
+  if [ "$?" != "0" ]; then
+    return 1
   fi
+  _savedomainconf "Le_PFXPassword" "$pfxPassword" "base64"
 
 }
 
@@ -1587,9 +1614,10 @@ _toPkcs8() {
   else
     ${ACME_OPENSSL_BIN:-openssl} pkcs8 -topk8 -inform PEM -outform PEM -nocrypt -in "$_ckey" -out "$_cpkcs8"
   fi
-  if [ "$?" = "0" ]; then
-    _savedomainconf "Le_PKCS8Password" "$pkcs8Password" "base64"
+  if [ "$?" != "0" ]; then
+    return 1
   fi
+  _savedomainconf "Le_PKCS8Password" "$pkcs8Password" "base64"
 
 }
 
@@ -1606,11 +1634,11 @@ toPkcs() {
 
   _initpath "$domain" "$_isEcc"
 
-  _toPkcs "$CERT_PFX_PATH" "$CERT_KEY_PATH" "$CERT_PATH" "$CA_CERT_PATH" "$pfxPassword"
-
-  if [ "$?" = "0" ]; then
-    _info "Success, PFX has been exported to: $CERT_PFX_PATH"
+  if ! _toPkcs "$CERT_PFX_PATH" "$CERT_KEY_PATH" "$CERT_PATH" "$CA_CERT_PATH" "$pfxPassword"; then
+    _err "Cannot export the PFX file: $CERT_PFX_PATH"
+    return 1
   fi
+  _info "Success, PFX has been exported to: $CERT_PFX_PATH"
 
 }
 
@@ -1628,11 +1656,11 @@ toPkcs8() {
 
   _initpath "$domain" "$_isEcc"
 
-  _toPkcs8 "$CERT_PKCS8_PATH" "$CERT_KEY_PATH" "$pkcs8Password"
-
-  if [ "$?" = "0" ]; then
-    _info "Success, $CERT_PKCS8_PATH"
+  if ! _toPkcs8 "$CERT_PKCS8_PATH" "$CERT_KEY_PATH" "$pkcs8Password"; then
+    _err "Cannot export the PKCS8 file: $CERT_PKCS8_PATH"
+    return 1
   fi
+  _info "Success, $CERT_PKCS8_PATH"
 
 }
 
@@ -1666,6 +1694,10 @@ _create_account_key() {
     _info "Account key exists, skipping"
     return 0
   else
+    #every command that registers an account gets here, not only the ones _process checks
+    if ! _check_keylength "$length" "--accountkeylength"; then
+      return 1
+    fi
     #generate account key
     if _createkey "$length" "$ACCOUNT_KEY_PATH"; then
       _info "Account key creation OK."
@@ -2967,6 +2999,15 @@ _save_conf() {
   if [ "$_sdvalue" ] && [ "$_b64encode" ]; then
     _sdvalue="${B64CONF_START}$(printf "%s" "${_sdvalue}" | _base64)${B64CONF_END}"
   fi
+  #The value is written between single quotes and the conf is sourced (or
+  #eval'ed by _read_conf), so a single quote in it must be written as '\''.
+  #Unescaped, it ended the quoting and the rest of the value ran as shell
+  #code, e.g. a finalize url from the CA holding  ';cmd;'
+  case "$_sdvalue" in
+  *"'"*)
+    _sdvalue="$(printf "%s\n" "$_sdvalue" | sed "s/'/'\\\\''/g")"
+    ;;
+  esac
   if [ "$_s_c_f" ]; then
     _setopt "$_s_c_f" "$_sdkey" "=" "'$_sdvalue'"
   else
@@ -3280,19 +3321,57 @@ while True:
 _stopserver() {
   pid="$1"
   _debug "pid" "$pid"
-  if [ "$_serverproc_v6" ]; then
-    _debug "_serverproc_v6" "$_serverproc_v6"
-    kill $_serverproc_v6 >/dev/null 2>&1
-    _serverproc_v6=""
-  fi
-  if [ -z "$pid" ]; then
-    rm -f "$_SOCAT_ERR"
-    return
-  fi
-
-  kill $pid
+  _debug "_serverproc_v6" "$_serverproc_v6"
+  _killserverprocs $pid $_serverproc_v6
+  _stopserver_ret="$?"
+  _serverproc_v6=""
   rm -f "$_SOCAT_ERR"
+  return "$_stopserver_ret"
+}
 
+#pid [pid ...]
+#socat on HardenedBSD can start with SIGTERM blocked and then never exits on
+#it, keeping the port in use: send SIGKILL to whatever still runs 5s later.
+_killserverprocs() {
+  _ksp_pids=""
+  for _ksp_pid in "$@"; do
+    #only positive decimal pids: "kill 0" or "kill -1" would hit a whole group
+    case "$_ksp_pid" in
+    '' | 0* | *[!0-9]*)
+      _debug "Skip invalid server pid" "$_ksp_pid"
+      ;;
+    *)
+      _ksp_pids="$_ksp_pids $_ksp_pid"
+      ;;
+    esac
+  done
+  if [ -z "$_ksp_pids" ]; then
+    return 0
+  fi
+  kill $_ksp_pids >/dev/null 2>&1
+  _ksp_try=0
+  while true; do
+    _ksp_alive=""
+    for _ksp_pid in $_ksp_pids; do
+      if kill -0 "$_ksp_pid" >/dev/null 2>&1; then
+        _ksp_alive="$_ksp_alive $_ksp_pid"
+      fi
+    done
+    if [ -z "$_ksp_alive" ]; then
+      return 0
+    fi
+    if [ "$_ksp_try" -ge 8 ]; then
+      _err "Can not stop the server process:$_ksp_alive"
+      return 1
+    fi
+    if [ "$_ksp_try" -eq 5 ]; then
+      _debug "Still running after SIGTERM, sending SIGKILL" "$_ksp_alive"
+      kill -9 $_ksp_alive >/dev/null 2>&1
+    fi
+    _ksp_pids="$_ksp_alive"
+    _ksp_try="$(_math "$_ksp_try" + 1)"
+    sleep 1
+  done
 }
 
 # sleep sec
@@ -3475,9 +3554,12 @@ __initHome() {
       #so that the -m address _process() exported is not replaced by the
       #saved one. _process() calls __initHome directly, after the option
       #loop, so this is the sourcing that -m used to lose to.
+      #The saved HTTPS_INSECURE is ignored, see _initpath.
       _ih_account_email="$ACCOUNT_EMAIL"
+      _ih_https_insecure="$HTTPS_INSECURE"
       . "$_DEFAULT_ACCOUNT_CONF_PATH"
       ACCOUNT_EMAIL="$_ih_account_email"
+      HTTPS_INSECURE="$_ih_https_insecure"
     fi
   fi
 
@@ -3599,6 +3681,20 @@ _ca_dir_name() {
 }
 
 #[domain]  [keylength or isEcc flag]
+#Tell, once per run, that the HTTPS_INSECURE an older version saved to
+#account.conf is ignored now. The line is removed on the next successful issue
+#or renew; until then the warning says what to use instead.
+__warn_saved_insecure() {
+  if [ "$_SAVED_INSECURE_WARNED" ] || [ ! -f "$ACCOUNT_CONF_PATH" ]; then
+    return 0
+  fi
+  if grep "^HTTPS_INSECURE=" "$ACCOUNT_CONF_PATH" >/dev/null 2>&1; then
+    _SAVED_INSECURE_WARNED=1
+    _info "$(__red "The HTTPS_INSECURE saved in $ACCOUNT_CONF_PATH is ignored: --insecure now applies to the current run only.")"
+    _info "$(__red "For a CA with a private root use --ca-bundle instead, which is saved.")"
+  fi
+}
+
 _initpath() {
   domain="$1"
   _ilength="$2"
@@ -3610,6 +3706,11 @@ _initpath() {
   #The saved address is not lost either way: _getAccountEmail() reads it
   #with _readaccountconf as its last resort, after the per-CA CA_EMAIL.
   _cli_account_email="$ACCOUNT_EMAIL"
+  #Same for HTTPS_INSECURE, but here the saved value is ignored for good:
+  #--insecure (or HTTPS_INSECURE in the environment) applies to this run
+  #only. Older versions saved it to account.conf, which silently turned off
+  #the certificate check of every later run, cron renewals included.
+  _cli_https_insecure="$HTTPS_INSECURE"
 
   __initHome
 
@@ -3618,6 +3719,8 @@ _initpath() {
   fi
 
   ACCOUNT_EMAIL="$_cli_account_email"
+  HTTPS_INSECURE="$_cli_https_insecure"
+  __warn_saved_insecure
 
   if [ "$_ACME_IN_CRON" ]; then
     if [ ! "$_USER_PATH_EXPORTED" ]; then
@@ -5027,30 +5130,84 @@ makednspersistvalue() {
 }
 
 # domain folder  file
+#name
+#A hook name is also the prefix of the functions the hook defines
+#(<name>_add, <name>_deploy, <name>_send), so it never needs more than these
+#characters. Anything else, a '/' above all, would let the name select an
+#arbitrary file to source as a hook.
+_is_hook_name() {
+  case "$1" in
+  "" | *[!A-Za-z0-9_-]*)
+    return 1
+    ;;
+  esac
+  return 0
+}
+
+#token
+#RFC 8555 sec 8.3/8.4: a challenge token holds base64url characters only.
+#The token goes into the '#' and ',' separated vlist, so any other character
+#could shift its fields (CVE-2023-38198).
+_is_acme_token() {
+  case "$1" in
+  "" | *[!A-Za-z0-9_-]*)
+    return 1
+    ;;
+  esac
+  return 0
+}
+
+#url
+#An http(s) url from the CA, made of characters that can neither shift the
+#fields of the '#' and ',' separated vlist nor be read as shell syntax.
+_is_safe_url() {
+  case "$1" in
+  http://?* | https://?*) ;;
+  *)
+    return 1
+    ;;
+  esac
+  #']' first and '[' '-' last make them plain members of the set; escaping
+  #them as \[ \] breaks the whole set in busybox ash, which then accepts
+  #any url
+  case "$1" in
+  *[!]A-Za-z0-9._~:/?@!\&+\;=%[-]*)
+    return 1
+    ;;
+  esac
+  return 0
+}
+
 _findHook() {
   _hookdomain="$1"
   _hookcat="$2"
   _hookname="$3"
+  _fh_api=""
 
-  if [ -f "$_SCRIPT_HOME/$_hookcat/$_hookname" ]; then
-    d_api="$_SCRIPT_HOME/$_hookcat/$_hookname"
-  elif [ -f "$_SCRIPT_HOME/$_hookcat/$_hookname.sh" ]; then
-    d_api="$_SCRIPT_HOME/$_hookcat/$_hookname.sh"
-  elif [ "$_hookdomain" ] && [ -f "$LE_WORKING_DIR/$_hookdomain/$_hookname" ]; then
-    d_api="$LE_WORKING_DIR/$_hookdomain/$_hookname"
-  elif [ "$_hookdomain" ] && [ -f "$LE_WORKING_DIR/$_hookdomain/$_hookname.sh" ]; then
-    d_api="$LE_WORKING_DIR/$_hookdomain/$_hookname.sh"
-  elif [ -f "$LE_WORKING_DIR/$_hookname" ]; then
-    d_api="$LE_WORKING_DIR/$_hookname"
-  elif [ -f "$LE_WORKING_DIR/$_hookname.sh" ]; then
-    d_api="$LE_WORKING_DIR/$_hookname.sh"
-  elif [ -f "$LE_WORKING_DIR/$_hookcat/$_hookname" ]; then
-    d_api="$LE_WORKING_DIR/$_hookcat/$_hookname"
-  elif [ -f "$LE_WORKING_DIR/$_hookcat/$_hookname.sh" ]; then
-    d_api="$LE_WORKING_DIR/$_hookcat/$_hookname.sh"
+  if ! _is_hook_name "$_hookname"; then
+    _err "Invalid hook name: '$_hookname'"
+    return 1
   fi
 
-  printf "%s" "$d_api"
+  if [ -f "$_SCRIPT_HOME/$_hookcat/$_hookname" ]; then
+    _fh_api="$_SCRIPT_HOME/$_hookcat/$_hookname"
+  elif [ -f "$_SCRIPT_HOME/$_hookcat/$_hookname.sh" ]; then
+    _fh_api="$_SCRIPT_HOME/$_hookcat/$_hookname.sh"
+  elif [ "$_hookdomain" ] && [ -f "$LE_WORKING_DIR/$_hookdomain/$_hookname" ]; then
+    _fh_api="$LE_WORKING_DIR/$_hookdomain/$_hookname"
+  elif [ "$_hookdomain" ] && [ -f "$LE_WORKING_DIR/$_hookdomain/$_hookname.sh" ]; then
+    _fh_api="$LE_WORKING_DIR/$_hookdomain/$_hookname.sh"
+  elif [ -f "$LE_WORKING_DIR/$_hookname" ]; then
+    _fh_api="$LE_WORKING_DIR/$_hookname"
+  elif [ -f "$LE_WORKING_DIR/$_hookname.sh" ]; then
+    _fh_api="$LE_WORKING_DIR/$_hookname.sh"
+  elif [ -f "$LE_WORKING_DIR/$_hookcat/$_hookname" ]; then
+    _fh_api="$LE_WORKING_DIR/$_hookcat/$_hookname"
+  elif [ -f "$LE_WORKING_DIR/$_hookcat/$_hookname.sh" ]; then
+    _fh_api="$LE_WORKING_DIR/$_hookcat/$_hookname.sh"
+  fi
+
+  printf "%s" "$_fh_api"
 }
 
 #domain
@@ -5610,6 +5767,10 @@ issue() {
   fi
 
   export Le_Next_Domain_Key="$CERT_KEY_PATH.next"
+  #the length of the key the cert is issued for, and the key to stage
+  _active_key_length="$_key_length"
+  _staged_key=""
+  _key_pinned=""
   if [ -f "$CSR_PATH" ] && [ ! -f "$CERT_KEY_PATH" ]; then
     _info "Signing from existing CSR."
   else
@@ -5622,11 +5783,37 @@ issue() {
     fi
     _debug "Read key length: $_key"
     if [ ! -f "$CERT_KEY_PATH" ] || [ "$_key_length" != "$_key" ] || [ "$Le_ForceNewDomainKey" = "1" ]; then
-      if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ]; then
+      #older versions made the pre-generated key with the domain key length
+      _next_key_length="$(_readdomainconf Le_NextKeylength)"
+      if [ -z "$_next_key_length" ]; then
+        _next_key_length="$_key"
+      fi
+      #A renewal uses the pre-generated key even when the key length changes, it may be
+      #published already (TLSA). The new length goes to the next pre-generated key.
+      if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ] && { [ "$_ACME_IS_RENEW" ] || [ "$_next_key_length" = "$_key_length" ]; }; then
         _info "Using pre-generated key: $Le_Next_Domain_Key"
         cat "$Le_Next_Domain_Key" >"$CERT_KEY_PATH"
         echo "" >"$Le_Next_Domain_Key"
+        _active_key_length="$_next_key_length"
+        if [ "$_active_key_length" != "$_key_length" ]; then
+          _info "The pre-generated key is $_active_key_length, the next one will be $_key_length."
+        fi
+      elif [ "$_ACME_IS_RENEW" ] && [ -s "$CERT_KEY_PATH" ] && [ "$_key_length" != "$_key" ]; then
+        #A renewal that changes the key length keeps the current key and its length in the
+        #conf until the new cert is here, so a failed renewal leaves a matching key and cert.
+        _staged_key="$CERT_KEY_PATH.new"
+        _info "Creating a new $_key_length domain key: $_staged_key"
+        if ! _createkey "$_key_length" "$_staged_key"; then
+          _err "Error creating domain key."
+          _clearup
+          _on_issue_err "$_post_hook"
+          return 1
+        fi
       else
+        if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ]; then
+          #not used now, keep its length known after the domain key length changes
+          _savedomainconf "Le_NextKeylength" "$_next_key_length"
+        fi
         if ! createDomainKey "$_main_domain" "$_key_length"; then
           _err "Error creating domain key."
           _clearup
@@ -5645,6 +5832,11 @@ issue() {
         _err "Cannot pre-generate domain key"
         return 1
       fi
+      _savedomainconf "Le_NextKeylength" "$_key_length"
+    fi
+    #a deprecated key length got here only with '--force': keep it on renewal
+    if [ "$(_keylength_replacement "$_key_length")" ]; then
+      _key_pinned="1"
     fi
     _keyusage="$_extended_key_usage"
     if [ "$Le_API" = "$CA_GOOGLE" ] || [ "$Le_API" = "$CA_GOOGLE_TEST" ]; then
@@ -5654,7 +5846,7 @@ issue() {
         _keyusage="serverAuth"
       fi
     fi
-    if ! _createcsr "$_main_domain" "$_alt_domains" "$CERT_KEY_PATH" "$CSR_PATH" "$DOMAIN_SSL_CONF" "" "$_keyusage"; then
+    if ! _createcsr "$_main_domain" "$_alt_domains" "${_staged_key:-$CERT_KEY_PATH}" "$CSR_PATH" "$DOMAIN_SSL_CONF" "" "$_keyusage"; then
       _err "Error creating CSR."
       _clearup
       _on_issue_err "$_post_hook"
@@ -5667,7 +5859,18 @@ issue() {
     fi
   fi
 
-  _savedomainconf "Le_Keylength" "$_key_length"
+  #a staged key saves its length when it replaces the current key
+  if [ -z "$_staged_key" ]; then
+    _savedomainconf "Le_Keylength" "$_active_key_length"
+  fi
+  #a cert signed from the user's own CSR keeps its key length anyway, see renew()
+  if [ -z "$_ACME_IS_RENEW" ]; then
+    if [ "$_key_pinned" ]; then
+      _savedomainconf "Le_KeepKeylength" "1"
+    else
+      _cleardomainconf "Le_KeepKeylength"
+    fi
+  fi
 
   vlist="$Le_Vlist"
   _cleardomainconf "Le_Vlist"
@@ -5808,6 +6011,12 @@ issue() {
     _authorizations_map=""
     for _authz_url in $(echo "$_authorizations_seg" | tr ',' ' '); do
       _debug2 "_authz_url" "$_authz_url"
+      if ! _is_safe_url "$_authz_url"; then
+        _err "Invalid authorization url from the CA: $_authz_url"
+        _clearup
+        _on_issue_err "$_post_hook"
+        return 1
+      fi
       if ! _send_signed_request "$_authz_url"; then
         _err "Error getting authz."
         _err "_authorizations_seg" "$_authorizations_seg"
@@ -5890,7 +6099,10 @@ $_authorizations_map"
         _on_issue_err "$_post_hook"
         return 1
       fi
-      _authz_url="$(echo "$_candidates" | sed "s/$_idn_d,//" | _egrep_o "#.*" | sed "s/^#//")"
+      #the url is the part after the LAST '#': the authz response before it
+      #may hold a '#' too (in an error detail, say), the url, checked above,
+      #never does
+      _authz_url="$(echo "$_candidates" | sed 's/.*#//')"
       _debug _authz_url "$_authz_url"
       if [ -z "$thumbprint" ]; then
         thumbprint="$(__calc_account_thumbprint)"
@@ -5929,6 +6141,12 @@ $_authorizations_map"
           _on_issue_err "$_post_hook"
           return 1
         fi
+        if ! _is_safe_url "$uri"; then
+          _err "Invalid challenge url from the CA: $uri"
+          _clearup
+          _on_issue_err "$_post_hook"
+          return 1
+        fi
 
         if [ "$vtype" = "$VTYPE_DNS_PERSIST" ]; then
           # dns-persist-01 challenges have no token; the TXT record is
@@ -5942,6 +6160,12 @@ $_authorizations_map"
 
           if [ -z "$token" ]; then
             _err "Cannot get domain token $entry"
+            _clearup
+            _on_issue_err "$_post_hook"
+            return 1
+          fi
+          if ! _is_acme_token "$token"; then
+            _err "Invalid challenge token from the CA, it must hold base64url characters only: $token"
             _clearup
             _on_issue_err "$_post_hook"
             return 1
@@ -6433,7 +6657,7 @@ $_authorizations_map"
     return 1
   fi
 
-  echo "$response" | _strip_blank_lines >"$CERT_PATH"
+  printf '%s\n' "$response" | _pem_certs_only >"$CERT_PATH"
   _split_cert_chain "$CERT_PATH" "$CERT_FULLCHAIN_PATH" "$CA_CERT_PATH"
   if [ -z "$_preferred_chain" ]; then
     _preferred_chain=$(_readcaconf DEFAULT_PREFERRED_CHAIN)
@@ -6460,7 +6684,7 @@ $_authorizations_map"
         _relcert="$CERT_PATH.alt"
         _relfullchain="$CERT_FULLCHAIN_PATH.alt"
         _relca="$CA_CERT_PATH.alt"
-        echo "$response" | _strip_blank_lines >"$_relcert"
+        printf '%s\n' "$response" | _pem_certs_only >"$_relcert"
         _split_cert_chain "$_relcert" "$_relfullchain" "$_relca"
         if [ "$DEBUG" ]; then
           _debug "rel chain issuers: " "$(_get_chain_issuers "$_relfullchain")"
@@ -6490,6 +6714,13 @@ $_authorizations_map"
     _err "Signing failed: $(echo "$response" | _egrep_o '"detail":"[^"]*"')"
     _on_issue_err "$_post_hook"
     return 1
+  fi
+
+  #the new cert is for the staged key, it replaces the current key now
+  if [ "$_staged_key" ]; then
+    cat "$_staged_key" >"$CERT_KEY_PATH"
+    rm -f "$_staged_key"
+    _savedomainconf "Le_Keylength" "$_key_length"
   fi
 
   if [ "$Le_LinkCert" ]; then
@@ -6544,11 +6775,9 @@ $_authorizations_map"
     _clearaccountconf "CA_PATH"
   fi
 
-  if [ "$HTTPS_INSECURE" ]; then
-    _saveaccountconf HTTPS_INSECURE "$HTTPS_INSECURE"
-  else
-    _clearaccountconf "HTTPS_INSECURE"
-  fi
+  #--insecure is never saved: it applies to the run it was given to only.
+  #Clear the value older versions saved, it is ignored anyway.
+  _clearaccountconf "HTTPS_INSECURE"
 
   if [ "$Le_Listen_V4" ] || [ "$Le_Listen_V6" ]; then
     if [ "$Le_Listen_V4" ]; then
@@ -6663,13 +6892,17 @@ $_authorizations_map"
   #convert to pkcs12
   Le_PFXPassword="$(_readdomainconf Le_PFXPassword)"
   if [ "$Le_PFXPassword" ]; then
-    _toPkcs "$CERT_PFX_PATH" "$CERT_KEY_PATH" "$CERT_PATH" "$CA_CERT_PATH" "$Le_PFXPassword"
+    if ! _toPkcs "$CERT_PFX_PATH" "$CERT_KEY_PATH" "$CERT_PATH" "$CA_CERT_PATH" "$Le_PFXPassword"; then
+      _err "Cannot export the PFX file: $CERT_PFX_PATH"
+    fi
   fi
 
   #convert to pkcs8
   Le_PKCS8Password="$(_readdomainconf Le_PKCS8Password)"
   if [ "$Le_PKCS8Password" ]; then
-    _toPkcs8 "$CERT_PKCS8_PATH" "$CERT_KEY_PATH" "$Le_PKCS8Password"
+    if ! _toPkcs8 "$CERT_PKCS8_PATH" "$CERT_KEY_PATH" "$Le_PKCS8Password"; then
+      _err "Cannot export the PKCS8 file: $CERT_PKCS8_PATH"
+    fi
   fi
 
   if [ "$_real_cert$_real_key$_real_ca$_reload_cmd$_real_fullchain" ]; then
@@ -6700,6 +6933,41 @@ _strip_blank_lines() {
   #bracket set and silently stops matching the blank lines
   _sbl_tab="$(printf '\t')"
   sed "/^[ $_sbl_tab]*\$/d"
+}
+
+#Keep CA-supplied text outside certificate blocks from reaching deploy hooks.
+_pem_certs_only() {
+  _pco_cr="$(printf '\r')"
+  _pco_cert=""
+  while IFS= read -r _pco_line || [ -n "$_pco_line" ]; do
+    _pco_no_cr=""
+    while [ "${_pco_line#*"$_pco_cr"}" != "$_pco_line" ]; do
+      _pco_no_cr="$_pco_no_cr${_pco_line%%"$_pco_cr"*}"
+      _pco_line="${_pco_line#*"$_pco_cr"}"
+    done
+    _pco_line="$_pco_no_cr$_pco_line"
+
+    case "$_pco_line" in
+    "$BEGIN_CERT")
+      _pco_cert="$BEGIN_CERT"
+      ;;
+    "$END_CERT")
+      if [ -n "$_pco_cert" ] && [ "$_pco_cert" != "$BEGIN_CERT" ]; then
+        printf '%s\n' "$_pco_cert" "$END_CERT" || return 1
+      fi
+      _pco_cert=""
+      ;;
+    "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=]*)
+      _pco_cert=""
+      ;;
+    *)
+      if [ -n "$_pco_cert" ]; then
+        _pco_cert="$_pco_cert
+$_pco_line"
+      fi
+      ;;
+    esac
+  done
 }
 
 _split_cert_chain() {
@@ -6895,6 +7163,20 @@ renew() {
   Le_Keylength="$(_readdomainconf Le_Keylength)"
   if [ -z "$Le_Keylength" ]; then
     Le_Keylength=2048
+  fi
+  #Move a deprecated key length to its replacement with a new key, unless it
+  #was forced at issue time. Only the conf may set the flag, not a variable
+  #inherited from the environment.
+  #A cert signed from the user's own CSR has no key here to replace.
+  unset Le_KeepKeylength
+  _ren_keylength="$(_keylength_replacement "$Le_Keylength")"
+  if [ "$_ren_keylength" ] && [ "$(_readdomainconf Le_KeepKeylength)" != "1" ]; then
+    if [ -f "$CSR_PATH" ] && [ ! -f "$CERT_KEY_PATH" ]; then
+      _info "The cert is signed from your own CSR, keeping its $Le_Keylength key."
+    else
+      _info "The $Le_Keylength key is no longer recommended, moving to $_ren_keylength."
+      Le_Keylength="$_ren_keylength"
+    fi
   fi
   if [ "$CA_LETSENCRYPT_V2" = "$Le_API" ]; then
     #letsencrypt doesn't support ocsp anymore
@@ -7924,6 +8206,23 @@ remove() {
   fi
 }
 
+#code body
+#Whether the CA's answer to {"status":"deactivated"} posted to an authorization
+#says the authorization is deactivated. RFC 8555 sec 7.5.2: "If the server
+#accepts the deactivation, it should reply with a 200 (OK) status code and the
+#updated contents of the authorization object." _send_signed_request returns 0
+#on an HTTP error too, so check the code, and match the status member, not the
+#bare word, so an error body that only mentions it does not count.
+_is_deactivated_response() {
+  case "$1" in
+  2??) ;;
+  *)
+    return 1
+    ;;
+  esac
+  _contains "$2" '"status": *"deactivated"'
+}
+
 #domain vtype
 _deactivate() {
   _d_domain="$1"
@@ -7963,6 +8262,10 @@ _deactivate() {
 
   authzUri="$_authorizations_seg"
   _debug2 "authzUri" "$authzUri"
+  if ! _is_safe_url "$authzUri"; then
+    _err "Invalid authorization url from the CA: $authzUri"
+    return 1
+  fi
   if ! _send_signed_request "$authzUri"; then
     _err "Error making GET request for authz."
     _err "_authorizations_seg" "$_authorizations_seg"
@@ -7971,6 +8274,15 @@ _deactivate() {
     _on_issue_err "$_post_hook"
     return 1
   fi
+  #_send_signed_request returns 0 on an HTTP error too; an error body has no
+  #valid challenge and must not be taken for a pending authorization
+  case "$code" in
+  2??) ;;
+  *)
+    _err "Error getting the authorization, code $code: $response"
+    return 1
+    ;;
+  esac
 
   response="$(echo "$response" | _normalizeJson)"
   _debug2 response "$response"
@@ -7978,29 +8290,17 @@ _deactivate() {
 
   entries="$(echo "$response" | tr '][' '==' | _egrep_o "challenges\": *=[^=]*=" | tr '}{' '\n\n' | grep "\"status\": *\"valid\"")"
   if [ -z "$entries" ]; then
-    _info "No valid entries found."
-    if [ -z "$thumbprint" ]; then
-      thumbprint="$(__calc_account_thumbprint)"
+    #No valid challenge: the CA gave the new order a new, pending authorization
+    #instead of reusing a valid one. Deactivate it as it is. Left pending, the
+    #next order reuses it, and ZeroSSL then answers that order's authz polls
+    #with "Retry-After: 86400".
+    _info "No valid entries found, deactivating the pending authorization."
+    if _send_signed_request "$authzUri" "{\"status\":\"deactivated\"}" && _is_deactivated_response "$code" "$response"; then
+      _info "Successfully deactivated!"
+      return 0
     fi
-    _debug "Trigger validation."
-    vtype="$(_getIdType "$_d_domain")"
-    # Fix for empty error objects in response which mess up the original code, adapted from fix suggested here: https://github.com/acmesh-official/acme.sh/issues/4933#issuecomment-1870499018
-    entry="$(echo "$response" | sed s/'"error":{}'/'"error":null'/ | _egrep_o '[^{]*"type":"'$vtype'"[^}]*')"
-    _debug entry "$entry"
-    if [ -z "$entry" ]; then
-      _err "$d: Cannot get domain token"
-      return 1
-    fi
-    token="$(echo "$entry" | _egrep_o '"token":"[^"]*' | cut -d : -f 2 | tr -d '"')"
-    _debug token "$token"
-
-    uri="$(echo "$entry" | _egrep_o "\"$_URL_NAME\":\"[^\"]*" | cut -d : -f 2,3 | tr -d '"')"
-    _debug uri "$uri"
-
-    keyauthorization="$token.$thumbprint"
-    _debug keyauthorization "$keyauthorization"
-    __trigger_validation "$uri" "$keyauthorization"
-
+    _err "Could not deactivate the pending authorization, code $code: $response"
+    return 1
   fi
 
   _d_i=0
@@ -8032,11 +8332,13 @@ _deactivate() {
 
     _djson="{\"status\":\"deactivated\"}"
 
-    if _send_signed_request "$authzUri" "$_djson" && _contains "$response" '"deactivated"'; then
+    #the POST goes to the authorization, not the challenge: one is enough
+    if _send_signed_request "$authzUri" "$_djson" && _is_deactivated_response "$code" "$response"; then
       _info "Successfully deactivated $_vtype."
+      return 0
     else
-      _err "Could not deactivate $_vtype."
-      break
+      _err "Could not deactivate $_vtype, code $code: $response"
+      return 1
     fi
 
   done
@@ -8773,7 +9075,7 @@ Parameters:
   --valid-from  <date-time>         Request the NotBefore field of the cert.
                                       See: $_VALIDITY_WIKI
 
-  -f, --force                       Force install, force cert renewal or override sudo restrictions.
+  -f, --force                       Force install, force cert renewal, override sudo restrictions or allow the ec-256 key length.
   --staging, --test                 Use staging server, for testing.
   --debug [0|1|2|3]                 Output debug info. Defaults to $DEBUG_LEVEL_DEFAULT if argument is omitted.
   --output-insecure                 Output all the sensitive messages.
@@ -8794,8 +9096,11 @@ Parameters:
 
   --dnssleep <seconds>              The time in seconds to wait for all the txt records to propagate in dns api mode.
                                       It's not necessary to use this by default, $PROJECT_NAME polls dns status by DOH automatically.
-  -k, --keylength <bits>            Specifies the domain key length: 2048, 3072, 4096, 8192 or ec-256 (default), ec-384, ec-521.
-  -ak, --accountkeylength <bits>    Specifies the account key length: 2048, 3072, 4096, 8192 or ec-256 (default), ec-384, ec-521.
+  -k, --keylength <bits>            Specifies the domain key length: 2048, 3072, 4096, 8192, ec-256, ec-384 or ec-521, default is $DEFAULT_DOMAIN_KEY_LENGTH.
+                                      ec-256 is no longer recommended and needs '--force'. A renewal moves an ec-256 cert to a new ec-384 key,
+                                      unless the cert was issued with '--keylength ec-256 --force' or signed from your own CSR.
+  -ak, --accountkeylength <bits>    Specifies the account key length: 2048, 3072, 4096, 8192, ec-256, ec-384 or ec-521, default is $DEFAULT_ACCOUNT_KEY_LENGTH.
+                                      ec-256 is no longer recommended and needs '--force'.
   --log [file]                      Specifies the log file. Defaults to \"$DEFAULT_LOG_FILE\" if argument is omitted.
   --log-level <1|2>                 Specifies the log level, default is $DEFAULT_LOG_LEVEL.
   --syslog <0|3|6|7>                Syslog level, 0: disable syslog, 3: error, 6: info, 7: debug.
@@ -8845,7 +9150,7 @@ Parameters:
   --listraw                         Only used for '--list' command, list the certs in raw format.
   -se, --stop-renew-on-error        Only valid for '--renew-all' command. Stop if one cert has error in renewal.
   --treat-skip-as-success           Only valid for '--renew-all' command. Treat skipped certs as success, return 0 instead of $RENEW_SKIP.
-  --insecure                        Do not check the server certificate, in some devices, the api server's certificate may not be trusted.
+  --insecure                        Do not check the server certificate, in some devices, the api server's certificate may not be trusted. Applies to the current run only, it is not saved.
   --ca-bundle <file>                Specifies the path to the CA certificate bundle to verify api server's certificate.
   --ca-path <directory>             Specifies directory containing CA certificates in PEM format, used by wget or curl.
   --no-cron                         Only valid for '--install' command, which means: do not install the default cron job.
@@ -9856,6 +10161,24 @@ _process() {
       return 1
     fi
   fi
+
+  #The commands that create a new key refuse a deprecated key length before
+  #they start, the others ignore --keylength. A renewal that registers a new
+  #account is checked in _create_account_key.
+  case "${_CMD}" in
+  issue | createDomainKey)
+    if ! _check_keylength "$_keylength" "--keylength"; then
+      return 1
+    fi
+    ;;
+  esac
+  case "${_CMD}" in
+  issue | signcsr | registeraccount | createAccountKey | updateaccountkey)
+    if ! _check_keylength "$_accountkeylength" "--accountkeylength"; then
+      return 1
+    fi
+    ;;
+  esac
 
   if [ "$DEBUG" ]; then
     version

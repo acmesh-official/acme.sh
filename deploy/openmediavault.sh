@@ -68,15 +68,15 @@ openmediavault_deploy() {
     _key=$(jq <"$_ckey" -aRs .)
 
     _debug _fullchain "$_fullchain"
-    _debug _key "$_key"
 
     _info "[OMV deploy-hook] Updating key and certificate in openmediavault"
-    _command="omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'CertificateMgmt' 'set' '{\"uuid\":\"$_uuid\", \"certificate\":$_fullchain, \"privatekey\":$_key, \"comment\":\"acme.sh deployed $(date)\"}'"
+    _omv_params="{\"uuid\":\"$_uuid\", \"certificate\":$_fullchain, \"privatekey\":$_key, \"comment\":\"acme.sh deployed $(date)\"}"
+    _command="omv-rpc -u '$DEPLOY_OMV_WEBUI_ADMIN' 'CertificateMgmt' 'set' \"\$(cat)\""
+    # Some OMV versions return the private key in the set response.
     # shellcheck disable=SC2029
-    _result=$(ssh "$DEPLOY_OMV_SSH_USER@$DEPLOY_OMV_HOST" "$_command")
+    printf '%s' "$_omv_params" | ssh "$DEPLOY_OMV_SSH_USER@$DEPLOY_OMV_HOST" "$_command" >/dev/null
 
     _debug _command "$_command"
-    _debug _result "$_result"
 
     _command="omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'WebGui' 'setSettings' \$(omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'WebGui' 'getSettings' | jq -c '.sslcertificateref=\"$_uuid\"')"
     # shellcheck disable=SC2029
@@ -103,12 +103,10 @@ openmediavault_deploy() {
 
   else
 
-    # shellcheck disable=SC2086
-    _uuid=$(omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'CertificateMgmt' 'getList' '{"start": 0, "limit": -1}' | jq -r '.data[] | select(.name=="/CN='$_cdomain'") | .uuid')
+    _uuid=$(omv-rpc -u "$DEPLOY_OMV_WEBUI_ADMIN" 'CertificateMgmt' 'getList' '{"start": 0, "limit": -1}' | jq -r ".data[] | select(.name==\"/CN=$_cdomain\") | .uuid")
     if [ -z "$_uuid" ]; then
       _info "[OMV deploy-hook] Domain $_cdomain has no certificate in openmediavault, creating it!"
-      # shellcheck disable=SC2086
-      _uuid=$(omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'CertificateMgmt' 'create' '{"cn": "test.example.com", "size": 4096, "days": 3650, "c": "", "st": "", "l": "", "o": "", "ou": "", "email": ""}' | jq -r '.uuid')
+      _uuid=$(omv-rpc -u "$DEPLOY_OMV_WEBUI_ADMIN" 'CertificateMgmt' 'create' '{"cn": "test.example.com", "size": 4096, "days": 3650, "c": "", "st": "", "l": "", "o": "", "ou": "", "email": ""}' | jq -r '.uuid')
 
       if [ -z "$_uuid" ]; then
         _err "[OMB deploy-hook] An error occured while creating the certificate"
@@ -121,33 +119,28 @@ openmediavault_deploy() {
     _key=$(jq <"$_ckey" -aRs .)
 
     _debug _fullchain "$_fullchain"
-    _debug _key "$_key"
 
     _info "[OMV deploy-hook] Updating key and certificate in openmediavault"
-    _command="omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'CertificateMgmt' 'set' '{\"uuid\":\"$_uuid\", \"certificate\":$_fullchain, \"privatekey\":$_key, \"comment\":\"acme.sh deployed $(date)\"}'"
-    _result=$(eval "$_command")
+    _omv_params="{\"uuid\":\"$_uuid\", \"certificate\":$_fullchain, \"privatekey\":$_key, \"comment\":\"acme.sh deployed $(date)\"}"
+    omv-rpc -u "$DEPLOY_OMV_WEBUI_ADMIN" 'CertificateMgmt' 'set' "$_omv_params" >/dev/null
 
-    _debug _command "$_command"
-    _debug _result "$_result"
+    _debug _command "omv-rpc CertificateMgmt set"
 
-    _command="omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'WebGui' 'setSettings' \$(omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'WebGui' 'getSettings' | jq -c '.sslcertificateref=\"$_uuid\"')"
-    _result=$(eval "$_command")
+    _result=$(omv-rpc -u "$DEPLOY_OMV_WEBUI_ADMIN" 'WebGui' 'setSettings' "$(omv-rpc -u "$DEPLOY_OMV_WEBUI_ADMIN" 'WebGui' 'getSettings' | jq -c ".sslcertificateref=\"$_uuid\"")")
 
-    _debug _command "$_command"
+    _debug _command "omv-rpc WebGui setSettings"
     _debug _result "$_result"
 
     _info "[OMV deploy-hook] Asking openmediavault to apply changes... (this could take some time, hang in there)"
-    _command="omv-rpc -u $DEPLOY_OMV_WEBUI_ADMIN 'Config' 'applyChanges' '{\"modules\":[], \"force\": false}'"
-    _result=$(eval "$_command")
+    _result=$(omv-rpc -u "$DEPLOY_OMV_WEBUI_ADMIN" 'Config' 'applyChanges' '{"modules":[], "force": false}')
 
-    _debug _command "$_command"
+    _debug _command "omv-rpc Config applyChanges"
     _debug _result "$_result"
 
     _info "[OMV deploy-hook] Asking nginx to reload"
-    _command="nginx -s reload"
-    _result=$(eval "$_command")
+    _result=$(nginx -s reload)
 
-    _debug _command "$_command"
+    _debug _command "nginx -s reload"
     _debug _result "$_result"
 
   fi

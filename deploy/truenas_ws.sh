@@ -11,15 +11,21 @@
 #  - FTP
 #  - iX Apps
 #
-# The following environment variables must be set:
+# Local mode (acme.sh runs as root on the TrueNAS server itself):
+# ------------------------------------------------
+#
+# Set none of the variables below. midclt and the Python client then talk to
+# the local middleware UNIX socket directly, so no API key is needed.
+#
+# Remote mode (or websocket on the server itself):
 # ------------------------------------------------
 #
 # # API KEY
 # # Use the folowing URL to create a new API token: <TRUENAS_HOSTNAME OR IP>/ui/apikeys
 # export DEPLOY_TRUENAS_APIKEY="<API_KEY_GENERATED_IN_THE_WEB_UI>"
 # Optional:
-# export DEPLOY_TRUENAS_HOSTNAME="<TRUENAS_HOSTNAME_OR_IP>"
-# export DEPLOY_TRUENAS_PROTOCOL="wss"   # ws or wss
+# export DEPLOY_TRUENAS_HOSTNAME="<TRUENAS_HOSTNAME_OR_IP>"   # default: localhost
+# export DEPLOY_TRUENAS_PROTOCOL="wss"   # ws or wss, default: ws
 # export DEPLOY_TRUENAS_PORT="443"       # optional, e.g. 80, 443, 8443
 
 #
@@ -44,13 +50,18 @@ _ws_call() {
   _debug "_ws_call arg2" "$2"
   _debug "_ws_call arg3" "$3"
 
-  # TrueNAS 26.0.0-BETA3 and later need a --plain option for midclt call, detect if it is available
-  _midclt_plain=""
-  case "$(midclt --help 2>/dev/null)" in
-  *--plain*) _midclt_plain="--plain" ;;
-  esac
+  if [ -z "$_ws_uri" ]; then
+    # Local mode: no --uri, so midclt uses the local middleware UNIX socket, no login needed
+    _ws_response=$(midclt call "$@")
+  else
+    # TrueNAS 26.0.0-BETA3 and later need a --plain option for midclt call, detect if it is available
+    _midclt_plain=""
+    case "$(midclt --help 2>/dev/null)" in
+    *--plain*) _midclt_plain="--plain" ;;
+    esac
 
-  _ws_response=$(midclt --uri "$_ws_uri" -K "$DEPLOY_TRUENAS_APIKEY" $_midclt_plain call "$@")
+    _ws_response=$(midclt --uri "$_ws_uri" -K "$DEPLOY_TRUENAS_APIKEY" $_midclt_plain call "$@")
+  fi
 
   _debug "_ws_response" "$_ws_response"
   printf "%s" "$_ws_response"
@@ -64,11 +75,14 @@ _ws_upload_cert() {
 import sys
 
 from truenas_api_client import Client
-with Client(uri="$_ws_uri") as c:
+### An empty uri means local mode: uri=None selects the local middleware UNIX socket
+with Client(uri="$_ws_uri" or None) as c:
 
-  ### Login with API key
   print("I:Trying to upload new certificate...")
-  ret = c.call("auth.login_with_api_key", "${DEPLOY_TRUENAS_APIKEY}")
+  ### Login with API key (remote mode only, the local socket needs no login)
+  ret = True
+  if "$_ws_uri":
+    ret = c.call("auth.login_with_api_key", "${DEPLOY_TRUENAS_APIKEY}")
   if ret:
     ### upload certificate
     with open('$1', 'r') as file:
@@ -158,7 +172,7 @@ _ws_get_job_result() {
 #  5: FullChain-File
 # Returns:
 #  0: Success
-#  1: Missing API Key
+#  1: Missing API Key (hostname, protocol or port set without it)
 #  2: TrueNAS not ready
 #  3: Not a JobID
 #  4: FTP cert error
@@ -186,46 +200,53 @@ truenas_ws_deploy() {
   _getdeployconf DEPLOY_TRUENAS_PROTOCOL
   _getdeployconf DEPLOY_TRUENAS_PORT
 
-  # Check API Key
+  # No API key: local mode, talk to the local middleware UNIX socket
   if [ -z "$DEPLOY_TRUENAS_APIKEY" ]; then
-    _err "TrueNAS API key not found, please set the DEPLOY_TRUENAS_APIKEY environment variable."
-    return 1
-  fi
-  # Check Hostname, default to localhost if not set
-  if [ -z "$DEPLOY_TRUENAS_HOSTNAME" ]; then
-    _info "TrueNAS hostname not set. Using 'localhost'."
-    DEPLOY_TRUENAS_HOSTNAME="localhost"
-  fi
-  # Check protocol, default to ws if not set
-  if [ -z "$DEPLOY_TRUENAS_PROTOCOL" ]; then
-    _info "TrueNAS protocol not set. Using 'ws'."
-    DEPLOY_TRUENAS_PROTOCOL="ws"
-  fi
-
-  # Check port, optional
-  if [ -n "$DEPLOY_TRUENAS_PORT" ]; then
-    case "$DEPLOY_TRUENAS_PORT" in
-    '' | *[!0-9]*)
-      _err "Invalid TrueNAS port '$DEPLOY_TRUENAS_PORT'. DEPLOY_TRUENAS_PORT must be numeric."
-      return 8
-      ;;
-    esac
-
-    _ws_uri="$DEPLOY_TRUENAS_PROTOCOL://$DEPLOY_TRUENAS_HOSTNAME:$DEPLOY_TRUENAS_PORT/websocket"
+    if [ -n "$DEPLOY_TRUENAS_HOSTNAME$DEPLOY_TRUENAS_PROTOCOL$DEPLOY_TRUENAS_PORT" ]; then
+      _err "DEPLOY_TRUENAS_HOSTNAME, DEPLOY_TRUENAS_PROTOCOL or DEPLOY_TRUENAS_PORT is set, but DEPLOY_TRUENAS_APIKEY is not."
+      _err "Set DEPLOY_TRUENAS_APIKEY, or unset all of them to use the local middleware socket on the TrueNAS server."
+      _err "Saved values come from the SAVED_DEPLOY_TRUENAS_* lines in the domain conf file, remove those lines as well."
+      return 1
+    fi
+    _info "TrueNAS API key not set. Using the local middleware socket."
+    _ws_uri=""
   else
-    _ws_uri="$DEPLOY_TRUENAS_PROTOCOL://$DEPLOY_TRUENAS_HOSTNAME/websocket"
-  fi
+    # Check Hostname, default to localhost if not set
+    if [ -z "$DEPLOY_TRUENAS_HOSTNAME" ]; then
+      _info "TrueNAS hostname not set. Using 'localhost'."
+      DEPLOY_TRUENAS_HOSTNAME="localhost"
+    fi
+    # Check protocol, default to ws if not set
+    if [ -z "$DEPLOY_TRUENAS_PROTOCOL" ]; then
+      _info "TrueNAS protocol not set. Using 'ws'."
+      DEPLOY_TRUENAS_PROTOCOL="ws"
+    fi
 
-  _debug2 DEPLOY_TRUENAS_HOSTNAME "$DEPLOY_TRUENAS_HOSTNAME"
-  _debug2 DEPLOY_TRUENAS_PROTOCOL "$DEPLOY_TRUENAS_PROTOCOL"
+    # Check port, optional
+    if [ -n "$DEPLOY_TRUENAS_PORT" ]; then
+      case "$DEPLOY_TRUENAS_PORT" in
+      '' | *[!0-9]*)
+        _err "Invalid TrueNAS port '$DEPLOY_TRUENAS_PORT'. DEPLOY_TRUENAS_PORT must be numeric."
+        return 8
+        ;;
+      esac
+
+      _ws_uri="$DEPLOY_TRUENAS_PROTOCOL://$DEPLOY_TRUENAS_HOSTNAME:$DEPLOY_TRUENAS_PORT/websocket"
+    else
+      _ws_uri="$DEPLOY_TRUENAS_PROTOCOL://$DEPLOY_TRUENAS_HOSTNAME/websocket"
+    fi
+
+    _debug2 DEPLOY_TRUENAS_HOSTNAME "$DEPLOY_TRUENAS_HOSTNAME"
+    _debug2 DEPLOY_TRUENAS_PROTOCOL "$DEPLOY_TRUENAS_PROTOCOL"
+    _secure_debug2 DEPLOY_TRUENAS_APIKEY "$DEPLOY_TRUENAS_APIKEY"
+  fi
   _debug _ws_uri "$_ws_uri"
-  _secure_debug2 DEPLOY_TRUENAS_APIKEY "$DEPLOY_TRUENAS_APIKEY"
   _info "Environment variables: OK"
 
   ########## Health check
 
   _info "Checking TrueNAS health..."
-  _ws_response=$(_ws_call "system.ready" | tr '[:lower:]' '[:upper:]')
+  _ws_response=$(_ws_call "system.ready" | _upper_case)
   _ws_ret=$?
   if [ $_ws_ret -gt 0 ]; then
     _err "Error calling system.ready:"
@@ -235,8 +256,12 @@ truenas_ws_deploy() {
 
   if [ "$_ws_response" != "TRUE" ]; then
     _err "TrueNAS is not ready."
-    _err "Please check environment variables DEPLOY_TRUENAS_APIKEY, DEPLOY_TRUENAS_HOSTNAME, DEPLOY_TRUENAS_PROTOCOL and DEPLOY_TRUENAS_PORT."
-    _err "Verify API key."
+    if [ -z "$_ws_uri" ]; then
+      _err "Local mode needs acme.sh to run as root on the TrueNAS server, or set DEPLOY_TRUENAS_APIKEY."
+    else
+      _err "Please check environment variables DEPLOY_TRUENAS_APIKEY, DEPLOY_TRUENAS_HOSTNAME, DEPLOY_TRUENAS_PROTOCOL and DEPLOY_TRUENAS_PORT."
+      _err "Verify API key."
+    fi
     return 2
   fi
   _savedeployconf DEPLOY_TRUENAS_APIKEY "$DEPLOY_TRUENAS_APIKEY"
@@ -268,6 +293,7 @@ truenas_ws_deploy() {
   _info "New WebUI certificate name: $_certname"
   _debug _certname "$_certname"
   _ws_out=$(_ws_upload_cert "$_file_fullchain" "$_file_key" "$_certname")
+  _ws_ret=$?
 
   echo "$_ws_out" | while IFS= read -r LINE; do
     case "$LINE" in
@@ -285,7 +311,17 @@ truenas_ws_deploy() {
     esac
   done
 
-  _new_certid=$(echo "$_ws_out" | grep 'R:' | cut -d ':' -f 2)
+  _new_certid=$(echo "$_ws_out" | grep '^R:' | cut -d ':' -f 2)
+
+  # Stop before touching any service if the upload did not return a certificate ID,
+  # otherwise the empty ID passes the checks below and the old certificate is deleted.
+  case "$_new_certid" in
+  '' | 0 | *[!0-9]*) _ws_ret=7 ;;
+  esac
+  if [ "$_ws_ret" != "0" ]; then
+    _err "Cannot upload the new certificate, nothing was changed."
+    return 7
+  fi
 
   _info "New certificate ID: $_new_certid"
 
