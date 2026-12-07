@@ -41,6 +41,7 @@ dns_acmedns_add() {
   ACMEDNS_STORAGE="${ACMEDNS_STORAGE:-$(_readdomainconf ACMEDNS_STORAGE)}"
 
   # Explicit storage is authoritative for every challenge domain.
+  _acmedns_server_url=""
   if [ "$ACMEDNS_STORAGE" ]; then
     if ! _acmedns_lookup_from_json "$fulldomain"; then
       _err "No entry for ${fulldomain#_acme-challenge.} in $ACMEDNS_STORAGE"
@@ -61,7 +62,7 @@ dns_acmedns_add() {
   # Default acme-dns endpoint
   [ -z "$ACMEDNS_BASE_URL" ] && ACMEDNS_BASE_URL="https://auth.acme-dns.io"
 
-  ACMEDNS_UPDATE_URL="$ACMEDNS_BASE_URL/update"
+  ACMEDNS_UPDATE_URL="${_acmedns_server_url:-$ACMEDNS_BASE_URL}/update"
   ACMEDNS_REGISTER_URL="$ACMEDNS_BASE_URL/register"
 
   if [ -z "$ACMEDNS_USERNAME" ] || [ -z "$ACMEDNS_PASSWORD" ]; then
@@ -149,7 +150,6 @@ _acmedns_lookup_from_json() {
     return 1
   fi
 
-  [ -n "$_acmedns_server_url" ] && ACMEDNS_BASE_URL="$_acmedns_server_url"
   [ -n "$_acmedns_username" ] && ACMEDNS_USERNAME="$_acmedns_username"
   [ -n "$_acmedns_password" ] && ACMEDNS_PASSWORD="$_acmedns_password"
   [ -n "$_acmedns_subdomain" ] && ACMEDNS_SUBDOMAIN="$_acmedns_subdomain"
