@@ -3322,7 +3322,7 @@ _stopserver() {
   pid="$1"
   _debug "pid" "$pid"
   _debug "_serverproc_v6" "$_serverproc_v6"
-  _killserverprocs $pid $_serverproc_v6
+  _killserverprocs "$pid" "$_serverproc_v6"
   _stopserver_ret="$?"
   _serverproc_v6=""
   rm -f "$_SOCAT_ERR"
@@ -3335,9 +3335,12 @@ _stopserver() {
 _killserverprocs() {
   _ksp_pids=""
   for _ksp_pid in "$@"; do
+    if [ -z "$_ksp_pid" ]; then
+      continue
+    fi
     #only positive decimal pids: "kill 0" or "kill -1" would hit a whole group
     case "$_ksp_pid" in
-    '' | 0* | *[!0-9]*)
+    0* | *[!0-9]*)
       _debug "Skip invalid server pid" "$_ksp_pid"
       ;;
     *)
