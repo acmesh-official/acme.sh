@@ -49,7 +49,7 @@ jobs:
     - name: Set git to use LF
       run: |
           git config --global core.autocrlf false
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - name: Install cygwin base packages with chocolatey
       run: |
           choco config get cacheLocation
@@ -71,9 +71,13 @@ jobs:
       id: tunnel
       with:
         protocol: http
-        port: 80
+        port: 8888
     - name: Set envs
-      run: echo "TestingDomain=${{steps.tunnel.outputs.server}}" >> $GITHUB_ENV
+      # cmd, not the default pwsh: in pwsh $GITHUB_ENV is an unset PowerShell
+      # variable, so TestingDomain never reached letest.sh
+      shell: cmd
+      run: |
+          echo TestingDomain=${{steps.tunnel.outputs.server}}>>%GITHUB_ENV%
     - name: Clone acmetest
       shell: cmd
       run: cd .. && git clone --depth=1 https://github.com/acmesh-official/acmetest.git  && cp -r acme.sh acmetest/

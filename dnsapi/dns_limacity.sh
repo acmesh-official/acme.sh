@@ -50,7 +50,7 @@ dns_limacity_rm() {
   txtvalue=$2
   if ! _lima_get_domain_id "$fulldomain"; then return 1; fi
 
-  for recordId in $(_get "${APIBASE}/domains/${LIMACITY_DOMAINID}/records.json" | _egrep_o "{\"id\":[0-9]*[^}]*,\"name\":\"${fulldomain}\"" | _egrep_o "[0-9]*"); do
+  for recordId in $(_get "${APIBASE}/domains/${LIMACITY_DOMAINID}/records.json" | _egrep_o "[{]\"id\":[0-9][0-9]*[^}]*,\"name\":\"${fulldomain}\"" | cut -d , -f 1 | cut -d : -f 2); do
     _post "" "${APIBASE}/domains/${LIMACITY_DOMAINID}/records/${recordId}" "" "DELETE"
   done
 

@@ -102,7 +102,7 @@ dns_hostinger_rm() {
 
   if _contains "$response" "\"name\":\"$_sub_domain\""; then
     # Match the record, and make certain it is a TXT record for the domain not another type. Then remove our target record from the list
-    remaining_records=$(echo "$response" | _normalizeJson | _egrep_o '{"name":"'"$_sub_domain"'","records":\[[^]]+\],"ttl":[0-9]+,"type":"TXT"\}' | _egrep_o "\[.*\]" | sed -E 's#\{"content":"\\"'"$txtvalue"'\\"","is_disabled":false\},?##g')
+    remaining_records=$(echo "$response" | _normalizeJson | _egrep_o '[{]"name":"'"$_sub_domain"'","records":\[[^]]+\],"ttl":[0-9]+,"type":"TXT"[}]' | _egrep_o "\[.*\]" | sed -E 's#\{"content":"\\"'"$txtvalue"'\\"","is_disabled":false\},?##g')
     if [ "$remaining_records" != "[]" ]; then
       remaining_json=$(echo "$remaining_records" | _egrep_o '"content":"\\"[^}]+\\""' | sed -E 's/^(.*)$/{\1},/g' | tr -d '\n' | sed 's/,$//')
       # We need to set the remaining records back to Hostinger, as we can't partially delete

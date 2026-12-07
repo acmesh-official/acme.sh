@@ -27,7 +27,7 @@ jobs:
       TEST_NGINX: 1
       CASE: le_test_nginx
     steps:
-    - uses: actions/checkout@v6
+    - uses: actions/checkout@v7
     - name: Install tools
       run: sudo apt-get install -y socat nginx
     - name: Run Pebble
@@ -63,4 +63,5 @@ jobs:
     - name: Clone acmetest
       run: cd .. && git clone --depth=1 https://github.com/acmesh-official/acmetest.git  && cp -r acme.sh acmetest/
     - name: Run acmetest
-      run: cd ../acmetest && sudo --preserve-env ./letest.sh
+      # Name the variables: sudo-rs (ubuntu-26.04) ignores a bare --preserve-env
+      run: cd ../acmetest && sudo --preserve-env=TestingDomain,TEST_ACME_Server,HTTPS_INSECURE,TEST_LOCAL,TEST_CA,TEST_NGINX,CASE,CI,GITHUB_REF ./letest.sh
