@@ -9028,7 +9028,7 @@ Commands:
   --issue                  Issue a cert.
   --deploy                 Deploy the cert to your server.
   -i, --install-cert       Install the issued cert to Apache/nginx or any other server.
-  -r, --renew              Renew a cert.
+  -r, --renew              Renew a cert with the settings saved by --issue. To change a setting, run --issue again.
   --renew-all              Renew all the certs.
   --revoke                 Revoke a cert.
   --remove                 Remove the cert from list of certs known to $PROJECT_NAME.
