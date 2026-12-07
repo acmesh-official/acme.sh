@@ -129,10 +129,13 @@ _aliesa_rest() {
 }
 
 # SignatureNonce must be unique for every request. Derive it from core helpers
-# only: time, pid, a per-process counter and a per-request hint.
+# only: time, pid, a per-process counter, a per-request hint and the challenge
+# value. Every domain runs in its own subshell, so the counter restarts and $$
+# is the same; $txtvalue is what keeps the nonce different for the apex and the
+# wildcard challenge of the same name.
 _aliesa_nonce() {
   _aliesa_nonce_seq=$(_math "${_aliesa_nonce_seq:-0}" + 1)
-  _aliesa_nonce_value="$(printf "%s" "$(_time)${_aliesa_nonce_seq}$$$1" | _digest sha256 hex | cut -c 1-32)"
+  _aliesa_nonce_value="$(printf "%s" "$(_time)${_aliesa_nonce_seq}$$$1$txtvalue" | _digest sha256 hex | cut -c 1-32)"
 }
 
 _aliesa_timestamp() {
@@ -258,7 +261,7 @@ _aliesa_clean_record() {
   while [ "$i" -le 3 ]; do
     _debug "Clean check iteration $i"
     _aliesa_list_records_query "$_site_id" "$fulldomain"
-    if _aliesa_rest "List records" "ignore"; then
+    if _aliesa_rest "List records" ""; then
       # 1. Drop the line breaks and the spaces around ":" so every record fits
       #    on one line and the value can be matched literally.
       clean_json="$(echo "$response" | _normalizeJson)"
@@ -308,6 +311,9 @@ EOF
       else
         _debug "Target value not found in current record list."
       fi
+    else
+      _err "Failed to list the TXT records for $fulldomain"
+      return 1
     fi
     i=$(_math "$i" + 1)
     if [ "$i" -le 3 ]; then
