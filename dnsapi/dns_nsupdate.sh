@@ -174,21 +174,13 @@ EOF
 
 #Usage: _nsupdate_follow_cname <name>
 #Follow a chain of CNAMEs (at most 5) from the given name and echo the
-#final name. Uses dig, kdig, host or nslookup, whichever is present.
+#final name. Uses the DoH lookup of acme.sh, which sees the same public
+#view as the CA does when it follows the CNAME for validation.
 _nsupdate_follow_cname() {
   _nfc_name=$1
   _nfc_i=0
   while [ "${_nfc_i}" -lt 5 ]; do
-    if _exists dig; then
-      _nfc_target=$(dig +short CNAME "${_nfc_name}" 2>/dev/null)
-    elif _exists kdig; then
-      _nfc_target=$(kdig +short CNAME "${_nfc_name}" 2>/dev/null)
-    elif _exists host; then
-      _nfc_target=$(host -t CNAME "${_nfc_name}" 2>/dev/null | sed -n "s/.* is an alias for //p")
-    else
-      _nfc_target=$(nslookup -type=cname "${_nfc_name}" 2>/dev/null | sed -n "s/.*canonical name = //p")
-    fi
-    _nfc_target=$(printf "%s\\n" "${_nfc_target}" | grep -v "^;" | head -n 1 | tr -d " \\t\\r" | sed "s/\\.$//")
+    _nfc_target="$(_ns_lookup "${_nfc_name}" CNAME | _egrep_o '"data":"[^"]*"' | _head_n 1 | cut -d '"' -f 4 | sed 's/\.$//')"
     if [ -z "${_nfc_target}" ]; then
       break
     fi
