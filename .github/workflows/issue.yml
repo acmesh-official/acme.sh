@@ -75,28 +75,58 @@ jobs:
               // keeps an entry someone else slipped in from being laundered
               // by a later trusted commit. If anything cannot be read, keep
               // the post.
-              const trustedEmail = email => email.endsWith("@neilpang.com") ||
+              const trustedEmail = email => /^[^@\s]+@neilpang\.com$/.test(email) ||
                 email === "41898282+github-actions[bot]@users.noreply.github.com" ||
                 /^([0-9]+\+)?neilpang@users\.noreply\.github\.com$/.test(email);
               let addedBy = "";
               try {
                 const dir = `${process.env.RUNNER_TEMP}/wiki`;
-                await exec.exec("git", ["clone", "--quiet", "--no-checkout",
+                await exec.exec("git", ["clone", "--quiet", "--no-checkout", "--single-branch",
                   `https://github.com/${context.repo.owner}/${context.repo.repo}.wiki.git`, dir]);
+                // cat-file blob fails unless Blacklist.md is a plain file.
                 const current = parseBlacklist((await exec.getExecOutput("git",
-                  ["-C", dir, "show", "HEAD:Blacklist.md"], { silent: true })).stdout);
+                  ["-C", dir, "cat-file", "blob", "HEAD:Blacklist.md"], { silent: true })).stdout);
                 if (current.includes(login)) {
-                  const hist = await exec.getExecOutput("git", ["-C", dir, "log", "-p",
-                    "--unified=0", "--no-renames", "--no-color", "--format=commit %H %ae",
-                    "--", "Blacklist.md"], { silent: true });
-                  let author = "";
+                  // --text: a binary edit still shows its lines; --first-parent
+                  // -m: a merge shows what it changed on the main line.
+                  const hist = await exec.getExecOutput("git", ["-C", dir, "log", "-p", "--text",
+                    "--first-parent", "-m", "--unified=0", "--no-renames", "--no-color",
+                    "--format=commit %H %ae", "--", "Blacklist.md"], { silent: true });
+                  // Walk newest to oldest, judging each commit by what it did
+                  // to the "- <login>" line (compared trimmed, so CRLF and
+                  // trailing blanks do not count): only added -> that commit
+                  // added it; removed and added -> it only reformatted or
+                  // moved the line, look further back; only removed -> the
+                  // history does not explain the current entry, give up.
+                  let author = null;
+                  let added = false;
+                  let removed = false;
+                  let settled = false;
+                  const settle = () => {
+                    if (author !== null && added !== removed) {
+                      if (added) {
+                        addedBy = author;
+                      }
+                      settled = true;
+                    }
+                  };
                   for (const line of hist.stdout.split("\n")) {
                     if (line.startsWith("commit ")) {
-                      author = (line.split(" ")[2] || "").toLowerCase();
+                      settle();
+                      if (settled) {
+                        break;
+                      }
+                      author = line.split(" ").slice(2).join(" ").toLowerCase();
+                      added = false;
+                      removed = false;
                     } else if (line.startsWith("+- ") && line.slice(3).trim().toLowerCase() === login) {
-                      addedBy = author;
-                      break;
+                      added = true;
+                    } else if (line.startsWith("-- ") && line.slice(3).trim().toLowerCase() === login) {
+                      removed = true;
                     }
+                  }
+                  if (!settled) {
+                    settle();
                   }
                 }
               } catch (e) {
