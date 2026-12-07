@@ -40,13 +40,12 @@ dns_acmedns_add() {
   ACMEDNS_SUBDOMAIN="${ACMEDNS_SUBDOMAIN:-$(_readdomainconf ACMEDNS_SUBDOMAIN)}"
   ACMEDNS_STORAGE="${ACMEDNS_STORAGE:-$(_readdomainconf ACMEDNS_STORAGE)}"
 
-  # Detect if user explicitly configured JSON storage
-  _use_storage_conf=""
-  [ -n "$ACMEDNS_STORAGE" ] && _use_storage_conf=1
-
-  # Load from JSON storage if credentials are incomplete
-  if [ -z "$ACMEDNS_USERNAME" ] || [ -z "$ACMEDNS_PASSWORD" ] || [ -z "$ACMEDNS_SUBDOMAIN" ]; then
-    _acmedns_lookup_from_json "$fulldomain"
+  # Explicit storage is authoritative for every challenge domain.
+  if [ "$ACMEDNS_STORAGE" ]; then
+    if ! _acmedns_lookup_from_json "$fulldomain"; then
+      _err "No entry for ${fulldomain#_acme-challenge.} in $ACMEDNS_STORAGE"
+      return 1
+    fi
   fi
 
   # For compatibility: old versions stored ACMEDNS_UPDATE_URL in the account
@@ -86,7 +85,7 @@ dns_acmedns_add() {
   _savedomainconf ACMEDNS_BASE_URL "$ACMEDNS_BASE_URL"
 
   # Save either JSON storage or credentials (mutually exclusive)
-  if [ "$_use_storage_conf" = "1" ]; then
+  if [ "$ACMEDNS_STORAGE" ]; then
     _savedomainconf ACMEDNS_STORAGE "$ACMEDNS_STORAGE"
     _cleardomainconf ACMEDNS_USERNAME
     _cleardomainconf ACMEDNS_PASSWORD
@@ -128,30 +127,32 @@ _acmedns_lookup_from_json() {
   _acmedns_fulldomain="$1"
   _acmedns_domain="${_acmedns_fulldomain#_acme-challenge.}"
 
-  _acmedns_storage="$ACMEDNS_STORAGE"
-  [ -z "$_acmedns_storage" ] && _acmedns_storage="$HOME/.acme-dns.json"
-  [ ! -f "$_acmedns_storage" ] && return 1
+  [ ! -f "$ACMEDNS_STORAGE" ] && return 1
 
   # Escape dots in the domain for use in sed
   _acmedns_safe_domain=$(printf '%s\n' "$_acmedns_domain" | sed 's/\./\\./g')
 
   # Isolate one domain object even when the storage file is a single line.
+  _acmedns_json="$(tr -d '\r\n\t' <"$ACMEDNS_STORAGE")"
   _acmedns_entry="$(
-    tr -d '\r\n' <"$_acmedns_storage" |
-      sed -n "s/.*\"$_acmedns_safe_domain\"[[:space:]]*:[[:space:]]*{\([^}]*\)}.*/\1/p"
+    printf '%s\n' "$_acmedns_json" |
+      sed -n "s/.*\"$_acmedns_safe_domain\"[ ]*:[ ]*{\([^}]*\)}.*/\1/p"
   )"
   [ -z "$_acmedns_entry" ] && return 1
 
-  _acmedns_server_url="$(echo "$_acmedns_entry" | sed -n 's/.*"server_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-  _acmedns_username="$(echo "$_acmedns_entry" | sed -n 's/.*"username"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-  _acmedns_password="$(echo "$_acmedns_entry" | sed -n 's/.*"password"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-  _acmedns_subdomain="$(echo "$_acmedns_entry" | sed -n 's/.*"subdomain"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  _acmedns_server_url="$(echo "$_acmedns_entry" | sed -n 's/.*"server_url"[ ]*:[ ]*"\([^"]*\)".*/\1/p')"
+  _acmedns_username="$(echo "$_acmedns_entry" | sed -n 's/.*"username"[ ]*:[ ]*"\([^"]*\)".*/\1/p')"
+  _acmedns_password="$(echo "$_acmedns_entry" | sed -n 's/.*"password"[ ]*:[ ]*"\([^"]*\)".*/\1/p')"
+  _acmedns_subdomain="$(echo "$_acmedns_entry" | sed -n 's/.*"subdomain"[ ]*:[ ]*"\([^"]*\)".*/\1/p')"
+
+  if [ -z "$_acmedns_username" ] || [ -z "$_acmedns_password" ] || [ -z "$_acmedns_subdomain" ]; then
+    return 1
+  fi
 
   [ -n "$_acmedns_server_url" ] && ACMEDNS_BASE_URL="$_acmedns_server_url"
   [ -n "$_acmedns_username" ] && ACMEDNS_USERNAME="$_acmedns_username"
   [ -n "$_acmedns_password" ] && ACMEDNS_PASSWORD="$_acmedns_password"
   [ -n "$_acmedns_subdomain" ] && ACMEDNS_SUBDOMAIN="$_acmedns_subdomain"
 
-  ACMEDNS_STORAGE="$_acmedns_storage"
   return 0
 }
