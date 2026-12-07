@@ -119,9 +119,7 @@ _easydns_init() {
 
   _saveaccountconf_mutable EASYDNS_Token "$EASYDNS_Token"
   _saveaccountconf_mutable EASYDNS_Key "$EASYDNS_Key"
-  if [ "$EASYDNS_Api" != "$EASYDNS_DEFAULT_API" ]; then
-    _saveaccountconf_mutable EASYDNS_Api "$EASYDNS_Api"
-  fi
+  _saveaccountconf_mutable EASYDNS_Api "$EASYDNS_Api"
   return 0
 }
 
@@ -173,7 +171,7 @@ _EASYDNS_rest() {
   data="$3"
   _debug "$ep"
 
-  basicauth=$(printf "%s" "$EASYDNS_Token":"$EASYDNS_Key" | _base64 | tr -d '\r\n')
+  basicauth=$(printf "%s" "$EASYDNS_Token":"$EASYDNS_Key" | _base64)
 
   export _H1="accept: application/json"
   if [ -n "$basicauth" ]; then
