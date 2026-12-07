@@ -6,14 +6,22 @@ on:
     types: [created]
   pull_request_target:
     types: [opened]
+  # Discussion events only fire from the workflow file on the default branch.
+  discussion:
+    types: [created]
+  discussion_comment:
+    types: [created]
 
 permissions:
   issues: write
   pull-requests: write
+  discussions: write
 
 jobs:
   comment:
     runs-on: ubuntu-latest
+    # Bounds a stalled wiki clone; no post is deleted before it finishes.
+    timeout-minutes: 10
     steps:
       - uses: actions/github-script@v9
         with:
@@ -22,18 +30,90 @@ jobs:
 
             // Close on sight anything opened by a user on the wiki Blacklist
             // page (maintained by the Wiki Guard workflow).
+            const parseBlacklist = text => text.split("\n")
+              .filter(l => l.startsWith("- "))
+              .map(l => l.slice(2).trim().toLowerCase())
+              .filter(Boolean);
             let blacklist = [];
             try {
               const res = await fetch(`https://raw.githubusercontent.com/wiki/${context.repo.owner}/${context.repo.repo}/Blacklist.md`);
               if (res.ok) {
-                blacklist = (await res.text()).split("\n")
-                  .filter(l => l.startsWith("- "))
-                  .map(l => l.slice(2).trim().toLowerCase())
-                  .filter(Boolean);
+                blacklist = parseBlacklist(await res.text());
               }
             } catch (e) {
               core.warning(`Failed to fetch the blacklist: ${e}`);
             }
+
+            // Discussions and discussion comments posted by a blacklisted
+            // user are deleted outright.
+            if (context.eventName === "discussion" ||
+                context.eventName === "discussion_comment") {
+              const isDiscussion = context.eventName === "discussion";
+              const target = (isDiscussion ? context.payload.discussion : context.payload.comment) || {};
+              const user = target.user || {};
+              const login = typeof user.login === "string" ? user.login.toLowerCase() : "";
+              const nodeId = typeof target.node_id === "string" ? target.node_id : "";
+              if (!/^[a-z0-9-]+$/.test(login) || !/^[A-Za-z0-9_=-]+$/.test(nodeId) ||
+                  !blacklist.includes(login)) {
+                return;
+              }
+              // Deletion cannot be undone: never delete the maintainer's post,
+              // and only delete for an association known to carry no repo
+              // access (anything else, or a new value, keeps the post).
+              const assoc = target.author_association;
+              if (login === "neilpang" ||
+                  !["NONE", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR"].includes(assoc)) {
+                core.warning(`Blacklisted ${login} has association ${JSON.stringify(assoc)}; not deleting ${target.html_url}`);
+                return;
+              }
+              // Anyone can edit the wiki, and the page above is a CDN copy
+              // that may be tampered with or stale. Using wiki git instead:
+              // the entry must be on the current page (so a pardon counts at
+              // once), and the newest commit that ADDED the "- <login>" line
+              // must be by the maintainer or by this repo's bot (Wiki Guard /
+              // Blacklist Command). Judging the line, not the whole page,
+              // keeps an entry someone else slipped in from being laundered
+              // by a later trusted commit. If anything cannot be read, keep
+              // the post.
+              const trustedEmail = email => email.endsWith("@neilpang.com") ||
+                email === "41898282+github-actions[bot]@users.noreply.github.com" ||
+                /^([0-9]+\+)?neilpang@users\.noreply\.github\.com$/.test(email);
+              let addedBy = "";
+              try {
+                const dir = `${process.env.RUNNER_TEMP}/wiki`;
+                await exec.exec("git", ["clone", "--quiet", "--no-checkout",
+                  `https://github.com/${context.repo.owner}/${context.repo.repo}.wiki.git`, dir]);
+                const current = parseBlacklist((await exec.getExecOutput("git",
+                  ["-C", dir, "show", "HEAD:Blacklist.md"], { silent: true })).stdout);
+                if (current.includes(login)) {
+                  const hist = await exec.getExecOutput("git", ["-C", dir, "log", "-p",
+                    "--unified=0", "--no-renames", "--no-color", "--format=commit %H %ae",
+                    "--", "Blacklist.md"], { silent: true });
+                  let author = "";
+                  for (const line of hist.stdout.split("\n")) {
+                    if (line.startsWith("commit ")) {
+                      author = (line.split(" ")[2] || "").toLowerCase();
+                    } else if (line.startsWith("+- ") && line.slice(3).trim().toLowerCase() === login) {
+                      addedBy = author;
+                      break;
+                    }
+                  }
+                }
+              } catch (e) {
+                core.warning(`Failed to read the wiki history: ${e}`);
+              }
+              if (!addedBy || !trustedEmail(addedBy)) {
+                core.warning(`${login} was not added to the Blacklist by a trusted author (${addedBy || "not found"}); not deleting ${target.html_url}`);
+                return;
+              }
+              const mutation = isDiscussion ?
+                "mutation($id: ID!) { deleteDiscussion(input: {id: $id}) { clientMutationId } }" :
+                "mutation($id: ID!) { deleteDiscussionComment(input: {id: $id}) { clientMutationId } }";
+              await github.graphql(mutation, { id: nodeId });
+              core.info(`Deleted ${isDiscussion ? "discussion" : "discussion comment"} ${target.html_url} by blacklisted ${login}`);
+              return;
+            }
+
             // A comment on a closed tracking issue reopens it (the standard
             // closing note promises this). Bots, blacklisted users and the
             // maintainer's own comments don't reopen.
