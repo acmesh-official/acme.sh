@@ -157,10 +157,10 @@ _aliesa_get_site() {
     fi
 
     if _contains "$response" "\"TotalCount\""; then
-      count="$(printf "%s" "$response" | _egrep_o "\"TotalCount\":[0-9]+" | cut -d : -f 2)"
+      count="$(echo "$response" | _egrep_o "\"TotalCount\":[0-9][0-9]*" | cut -d : -f 2)"
       if [ "$count" ] && [ "$count" -gt 0 ]; then
         #extract the SiteId
-        _site_id="$(printf "%s" "$response" | _egrep_o "\"SiteId\":[0-9]+" | _head_n 1 | cut -d : -f 2)"
+        _site_id="$(echo "$response" | _egrep_o "\"SiteId\":[0-9][0-9]*" | _head_n 1 | cut -d : -f 2)"
         _debug _site_id "$_site_id"
         return 0
       fi
@@ -261,7 +261,7 @@ _aliesa_clean_record() {
     if _aliesa_rest "List records" "ignore"; then
       # 1. Drop the line breaks and the spaces around ":" so every record fits
       #    on one line and the value can be matched literally.
-      clean_json="$(printf "%s" "$response" | _normalizeJson)"
+      clean_json="$(echo "$response" | _normalizeJson)"
 
       # 2. Split the Records array: the separator between two objects is
       #    "},{" (or "}, {" before _normalizeJson ran), so each RecordId stays
@@ -291,7 +291,7 @@ EOF
       if [ "$_aliesa_target" ]; then
         _debug "Record found: $_aliesa_target"
         # 4. Extract RecordId from that specific line
-        rec_id="$(printf "%s" "$_aliesa_target" | _egrep_o "\"RecordId\": *[0-9]+" | cut -d : -f 2 | tr -d ' \"')"
+        rec_id="$(echo "$_aliesa_target" | _egrep_o "\"RecordId\": *[0-9][0-9]*" | cut -d : -f 2 | tr -d ' \"')"
 
         if [ "$rec_id" ]; then
           _debug "Found existing record ID to delete: $rec_id"
