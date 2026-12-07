@@ -98,7 +98,7 @@ dns_nw_rm() {
     response="$(echo "${response}" | tr -d "\n" | sed 's/^\[\(.*\)\]$/\1/' | sed -e 's/{"record_id":/|"record_id":/g' | sed 's/|/&{/g' | tr "|" "\n")"
     _debug response "${response}"
 
-    record="$(echo "${response}" | _egrep_o "{.*\"host\": *\"${_sub_domain}\", *\"target\": *\"${txtvalue}\".*}")"
+    record="$(echo "${response}" | _egrep_o "[{].*\"host\": *\"${_sub_domain}\", *\"target\": *\"${txtvalue}\".*[}]")"
     _debug record "${record}"
 
     if [ "${record}" ]; then
@@ -161,7 +161,7 @@ _get_root() {
         return 1
       fi
 
-      hostedzone="$(echo "${response}" | _egrep_o "{.*\"domain\": *\"${h}\".*}")"
+      hostedzone="$(echo "${response}" | _egrep_o "[{].*\"domain\": *\"${h}\".*[}]")"
       if [ "${hostedzone}" ]; then
         _zone_id=$(printf "%s\n" "${hostedzone}" | _egrep_o "\"zone_id\": *[0-9]+" | _head_n 1 | cut -d : -f 2 | tr -d \ )
         if [ "${_zone_id}" ]; then

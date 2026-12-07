@@ -51,8 +51,8 @@ CA_SERVERS="$CA_ZEROSSL,$CA_LETSENCRYPT_V2,$CA_LETSENCRYPT_V2_TEST,$CA_SSLCOM_RS
 
 DEFAULT_USER_AGENT="$PROJECT_NAME/$VER ($PROJECT)"
 
-DEFAULT_ACCOUNT_KEY_LENGTH=ec-256
-DEFAULT_DOMAIN_KEY_LENGTH=ec-256
+DEFAULT_ACCOUNT_KEY_LENGTH=ec-384
+DEFAULT_DOMAIN_KEY_LENGTH=ec-384
 
 DEFAULT_OPENSSL_BIN="openssl"
 
@@ -1196,6 +1196,29 @@ _isEccKey() {
     [ "$_length" != "8192" ]
 }
 
+#keylength
+#Prints the key length that replaces a deprecated one, nothing otherwise.
+#ec-256: Let's Encrypt recommends ACME clients default to 384 bit ECDSA keys,
+#https://letsencrypt.org/2026/12/03/crypto-algorithms
+#openssl also takes the P-256 curve names, a cert signed from a CSR saves the OID name.
+_keylength_replacement() {
+  case "$1" in
+  ec-256 | prime256v1 | secp256r1 | P-256) echo "ec-384" ;;
+  esac
+}
+
+#keylength  option-name
+#A deprecated key length is refused unless '--force' is given.
+_check_keylength() {
+  _ckl_new="$(_keylength_replacement "$1")"
+  if [ "$_ckl_new" ] && [ -z "$FORCE" ]; then
+    _err "$2 $1 is no longer recommended, please use $_ckl_new instead."
+    _err "Add '--force' if you really want to use $1."
+    return 1
+  fi
+  return 0
+}
+
 # _createkey  2048|ec-256   file
 _createkey() {
   length="$1"
@@ -1481,12 +1504,14 @@ _readKeyLengthFromCSR() {
 
   _outcsr="$(${ACME_OPENSSL_BIN:-openssl} req -noout -text -in "$_csrfile" -config /dev/null)"
   _debug2 _outcsr "$_outcsr"
+  #no ^ in the patterns: the sed fallback of _egrep_o puts it after \(, where
+  #Oracle Solaris sed takes it as a literal and matches nothing
   if _contains "$_outcsr" "Public Key Algorithm: id-ecPublicKey"; then
     _debug "ECC CSR"
-    echo "$_outcsr" | tr "\t" " " | _egrep_o "^ *ASN1 OID:.*" | cut -d ':' -f 2 | tr -d ' '
+    echo "$_outcsr" | tr "\t" " " | _egrep_o "ASN1 OID:.*" | cut -d ':' -f 2 | tr -d ' '
   else
     _debug "RSA CSR"
-    _rkl="$(echo "$_outcsr" | tr "\t" " " | _egrep_o "^ *Public.Key:.*" | cut -d '(' -f 2 | cut -d ' ' -f 1)"
+    _rkl="$(echo "$_outcsr" | tr "\t" " " | _egrep_o "Public.Key:.*" | cut -d '(' -f 2 | cut -d ' ' -f 1)"
     if [ "$_rkl" ]; then
       echo "$_rkl"
     else
@@ -1669,6 +1694,10 @@ _create_account_key() {
     _info "Account key exists, skipping"
     return 0
   else
+    #every command that registers an account gets here, not only the ones _process checks
+    if ! _check_keylength "$length" "--accountkeylength"; then
+      return 1
+    fi
     #generate account key
     if _createkey "$length" "$ACCOUNT_KEY_PATH"; then
       _info "Account key creation OK."
@@ -3292,19 +3321,60 @@ while True:
 _stopserver() {
   pid="$1"
   _debug "pid" "$pid"
-  if [ "$_serverproc_v6" ]; then
-    _debug "_serverproc_v6" "$_serverproc_v6"
-    kill $_serverproc_v6 >/dev/null 2>&1
-    _serverproc_v6=""
-  fi
-  if [ -z "$pid" ]; then
-    rm -f "$_SOCAT_ERR"
-    return
-  fi
-
-  kill $pid
+  _debug "_serverproc_v6" "$_serverproc_v6"
+  _killserverprocs "$pid" "$_serverproc_v6"
+  _stopserver_ret="$?"
+  _serverproc_v6=""
   rm -f "$_SOCAT_ERR"
+  return "$_stopserver_ret"
+}
 
+#pid [pid ...]
+#socat on HardenedBSD can start with SIGTERM blocked and then never exits on
+#it, keeping the port in use: send SIGKILL to whatever still runs 5s later.
+_killserverprocs() {
+  _ksp_pids=""
+  for _ksp_pid in "$@"; do
+    if [ -z "$_ksp_pid" ]; then
+      continue
+    fi
+    #only positive decimal pids: "kill 0" or "kill -1" would hit a whole group
+    case "$_ksp_pid" in
+    0* | *[!0-9]*)
+      _debug "Skip invalid server pid" "$_ksp_pid"
+      ;;
+    *)
+      _ksp_pids="$_ksp_pids $_ksp_pid"
+      ;;
+    esac
+  done
+  if [ -z "$_ksp_pids" ]; then
+    return 0
+  fi
+  kill $_ksp_pids >/dev/null 2>&1
+  _ksp_try=0
+  while true; do
+    _ksp_alive=""
+    for _ksp_pid in $_ksp_pids; do
+      if kill -0 "$_ksp_pid" >/dev/null 2>&1; then
+        _ksp_alive="$_ksp_alive $_ksp_pid"
+      fi
+    done
+    if [ -z "$_ksp_alive" ]; then
+      return 0
+    fi
+    if [ "$_ksp_try" -ge 8 ]; then
+      _err "Can not stop the server process:$_ksp_alive"
+      return 1
+    fi
+    if [ "$_ksp_try" -eq 5 ]; then
+      _debug "Still running after SIGTERM, sending SIGKILL" "$_ksp_alive"
+      kill -9 $_ksp_alive >/dev/null 2>&1
+    fi
+    _ksp_pids="$_ksp_alive"
+    _ksp_try="$(_math "$_ksp_try" + 1)"
+    sleep 1
+  done
 }
 
 # sleep sec
@@ -5700,6 +5770,10 @@ issue() {
   fi
 
   export Le_Next_Domain_Key="$CERT_KEY_PATH.next"
+  #the length of the key the cert is issued for, and the key to stage
+  _active_key_length="$_key_length"
+  _staged_key=""
+  _key_pinned=""
   if [ -f "$CSR_PATH" ] && [ ! -f "$CERT_KEY_PATH" ]; then
     _info "Signing from existing CSR."
   else
@@ -5712,11 +5786,37 @@ issue() {
     fi
     _debug "Read key length: $_key"
     if [ ! -f "$CERT_KEY_PATH" ] || [ "$_key_length" != "$_key" ] || [ "$Le_ForceNewDomainKey" = "1" ]; then
-      if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ]; then
+      #older versions made the pre-generated key with the domain key length
+      _next_key_length="$(_readdomainconf Le_NextKeylength)"
+      if [ -z "$_next_key_length" ]; then
+        _next_key_length="$_key"
+      fi
+      #A renewal uses the pre-generated key even when the key length changes, it may be
+      #published already (TLSA). The new length goes to the next pre-generated key.
+      if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ] && { [ "$_ACME_IS_RENEW" ] || [ "$_next_key_length" = "$_key_length" ]; }; then
         _info "Using pre-generated key: $Le_Next_Domain_Key"
         cat "$Le_Next_Domain_Key" >"$CERT_KEY_PATH"
         echo "" >"$Le_Next_Domain_Key"
+        _active_key_length="$_next_key_length"
+        if [ "$_active_key_length" != "$_key_length" ]; then
+          _info "The pre-generated key is $_active_key_length, the next one will be $_key_length."
+        fi
+      elif [ "$_ACME_IS_RENEW" ] && [ -s "$CERT_KEY_PATH" ] && [ "$_key_length" != "$_key" ]; then
+        #A renewal that changes the key length keeps the current key and its length in the
+        #conf until the new cert is here, so a failed renewal leaves a matching key and cert.
+        _staged_key="$CERT_KEY_PATH.new"
+        _info "Creating a new $_key_length domain key: $_staged_key"
+        if ! _createkey "$_key_length" "$_staged_key"; then
+          _err "Error creating domain key."
+          _clearup
+          _on_issue_err "$_post_hook"
+          return 1
+        fi
       else
+        if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ]; then
+          #not used now, keep its length known after the domain key length changes
+          _savedomainconf "Le_NextKeylength" "$_next_key_length"
+        fi
         if ! createDomainKey "$_main_domain" "$_key_length"; then
           _err "Error creating domain key."
           _clearup
@@ -5735,6 +5835,11 @@ issue() {
         _err "Cannot pre-generate domain key"
         return 1
       fi
+      _savedomainconf "Le_NextKeylength" "$_key_length"
+    fi
+    #a deprecated key length got here only with '--force': keep it on renewal
+    if [ "$(_keylength_replacement "$_key_length")" ]; then
+      _key_pinned="1"
     fi
     _keyusage="$_extended_key_usage"
     if [ "$Le_API" = "$CA_GOOGLE" ] || [ "$Le_API" = "$CA_GOOGLE_TEST" ]; then
@@ -5744,7 +5849,7 @@ issue() {
         _keyusage="serverAuth"
       fi
     fi
-    if ! _createcsr "$_main_domain" "$_alt_domains" "$CERT_KEY_PATH" "$CSR_PATH" "$DOMAIN_SSL_CONF" "" "$_keyusage"; then
+    if ! _createcsr "$_main_domain" "$_alt_domains" "${_staged_key:-$CERT_KEY_PATH}" "$CSR_PATH" "$DOMAIN_SSL_CONF" "" "$_keyusage"; then
       _err "Error creating CSR."
       _clearup
       _on_issue_err "$_post_hook"
@@ -5757,7 +5862,18 @@ issue() {
     fi
   fi
 
-  _savedomainconf "Le_Keylength" "$_key_length"
+  #a staged key saves its length when it replaces the current key
+  if [ -z "$_staged_key" ]; then
+    _savedomainconf "Le_Keylength" "$_active_key_length"
+  fi
+  #a cert signed from the user's own CSR keeps its key length anyway, see renew()
+  if [ -z "$_ACME_IS_RENEW" ]; then
+    if [ "$_key_pinned" ]; then
+      _savedomainconf "Le_KeepKeylength" "1"
+    else
+      _cleardomainconf "Le_KeepKeylength"
+    fi
+  fi
 
   vlist="$Le_Vlist"
   _cleardomainconf "Le_Vlist"
@@ -6603,6 +6719,13 @@ $_authorizations_map"
     return 1
   fi
 
+  #the new cert is for the staged key, it replaces the current key now
+  if [ "$_staged_key" ]; then
+    cat "$_staged_key" >"$CERT_KEY_PATH"
+    rm -f "$_staged_key"
+    _savedomainconf "Le_Keylength" "$_key_length"
+  fi
+
   if [ "$Le_LinkCert" ]; then
     _info "$(__green "Cert success.")"
     cat "$CERT_PATH"
@@ -7043,6 +7166,20 @@ renew() {
   Le_Keylength="$(_readdomainconf Le_Keylength)"
   if [ -z "$Le_Keylength" ]; then
     Le_Keylength=2048
+  fi
+  #Move a deprecated key length to its replacement with a new key, unless it
+  #was forced at issue time. Only the conf may set the flag, not a variable
+  #inherited from the environment.
+  #A cert signed from the user's own CSR has no key here to replace.
+  unset Le_KeepKeylength
+  _ren_keylength="$(_keylength_replacement "$Le_Keylength")"
+  if [ "$_ren_keylength" ] && [ "$(_readdomainconf Le_KeepKeylength)" != "1" ]; then
+    if [ -f "$CSR_PATH" ] && [ ! -f "$CERT_KEY_PATH" ]; then
+      _info "The cert is signed from your own CSR, keeping its $Le_Keylength key."
+    else
+      _info "The $Le_Keylength key is no longer recommended, moving to $_ren_keylength."
+      Le_Keylength="$_ren_keylength"
+    fi
   fi
   if [ "$CA_LETSENCRYPT_V2" = "$Le_API" ]; then
     #letsencrypt doesn't support ocsp anymore
@@ -7752,8 +7889,13 @@ _install_win_taskscheduler() {
   _password="$(__read_password)"
   #schtasks.exe /ST requires the HH:mm format, so the minute must be zero-padded (issue 4950)
   _st_minute="$(printf "%02d" "$_randomminute")"
+  #schtasks.exe ends an unquoted /TR program path at the first space, e.g. in "C:\Program Files\Git" (issue 5046),
+  #so the bash path is quoted ($_lesh is already quoted by installcronjob), written as \" inside the quoted /TR value.
+  #The -c command is double quoted too, with each inner quote written as "" (bash.exe reads "" inside a quoted
+  #argument as a literal quote): schtasks.exe stores single quotes in /TR as double quotes, which would end it early.
+  _wincmd="$(echo "$_lesh --cron --home \"$LE_WORKING_DIR\" $_centry" | sed 's/"/\\"\\"/g')"
   #SCHTASKS.exe '/create' '/SC' 'DAILY' '/TN' "$_WINDOWS_SCHEDULER_NAME" '/F' '/ST' "00:$_st_minute" '/RU' "$_myname" '/RP' "$_password" '/TR' "$_winbash -l -c '$_lesh --cron --home \"$LE_WORKING_DIR\" $_centry'" >/dev/null
-  echo SCHTASKS.exe '/create' '/SC' 'DAILY' '/TN' "$_WINDOWS_SCHEDULER_NAME" '/F' '/ST' "00:$_st_minute" '/RU' "$_myname" '/RP' "$_password" '/TR' "\"$_winbash -l -c '$_lesh --cron --home \"$LE_WORKING_DIR\" $_centry'\"" | cmd.exe >/dev/null
+  echo SCHTASKS.exe '/create' '/SC' 'DAILY' '/TN' "$_WINDOWS_SCHEDULER_NAME" '/F' '/ST' "00:$_st_minute" '/RU' "$_myname" '/RP' "$_password" '/TR' "\"\\\"$_winbash\\\" -l -c \\\"$_wincmd\\\"\"" | cmd.exe >/dev/null
   echo
 
 }
@@ -7808,7 +7950,7 @@ installcronjob() {
     _debug _script "$_script"
     if [ -f "$_script" ]; then
       _info "Using the current script from: $_script"
-      lesh="$_script"
+      lesh="\"$_script\""
     else
       _err "Cannot install cronjob, $PROJECT_ENTRY not found."
       return 1
@@ -7879,8 +8021,9 @@ installcronjob() {
     fi
   fi
   #>/dev/null: grep would print the matching crontab line to the console
+  #"* matches both "/path"/acme.sh --cron and the quoted "/path/acme.sh" --cron
   _cron_add=""
-  if ! echo "$_cron_entries" | grep "$PROJECT_ENTRY --cron" >/dev/null; then
+  if ! echo "$_cron_entries" | grep "$PROJECT_ENTRY\"* --cron" >/dev/null; then
     _cron_add=1
   fi
   if [ "$_cron_add" ] || [ "$_cron_stale" ]; then
@@ -7926,17 +8069,20 @@ uninstallcronjob() {
     return
   fi
   _info "Removing cron job"
-  cr="$($_CRONTAB -l | grep "$PROJECT_ENTRY --cron")"
+  #"* matches both "/path"/acme.sh --cron and the quoted "/path/acme.sh" --cron
+  cr="$($_CRONTAB -l | grep "$PROJECT_ENTRY\"* --cron")"
   if [ "$cr" ]; then
     if _exists uname && uname -a | grep SunOS >/dev/null; then
-      $_CRONTAB -l | sed "/$PROJECT_ENTRY --cron/d" | $_CRONTAB --
+      $_CRONTAB -l | sed "/$PROJECT_ENTRY\"* --cron/d" | $_CRONTAB --
     else
-      $_CRONTAB -l | sed "/$PROJECT_ENTRY --cron/d" | $_CRONTAB -
+      $_CRONTAB -l | sed "/$PROJECT_ENTRY\"* --cron/d" | $_CRONTAB -
     fi
-    LE_WORKING_DIR="$(echo "$cr" | cut -d ' ' -f 9 | tr -d '"')"
+    #read the values by option name: a quoted script path may hold spaces, which
+    #shifts fixed cut fields. --home and --config-home cannot hold spaces (__initHome)
+    LE_WORKING_DIR="$(echo "$cr" | sed -n 's/.* --home "*\([^" ]*\).*/\1/p' | _head_n 1)"
     _info LE_WORKING_DIR "$LE_WORKING_DIR"
     if _contains "$cr" "--config-home"; then
-      LE_CONFIG_HOME="$(echo "$cr" | cut -d ' ' -f 11 | tr -d '"')"
+      LE_CONFIG_HOME="$(echo "$cr" | sed -n 's/.* --config-home "*\([^" ]*\).*/\1/p' | _head_n 1)"
       _debug LE_CONFIG_HOME "$LE_CONFIG_HOME"
     fi
   fi
@@ -8882,7 +9028,7 @@ Commands:
   --issue                  Issue a cert.
   --deploy                 Deploy the cert to your server.
   -i, --install-cert       Install the issued cert to Apache/nginx or any other server.
-  -r, --renew              Renew a cert.
+  -r, --renew              Renew a cert with the settings saved by --issue. To change a setting, run --issue again.
   --renew-all              Renew all the certs.
   --revoke                 Revoke a cert.
   --remove                 Remove the cert from list of certs known to $PROJECT_NAME.
@@ -8932,7 +9078,7 @@ Parameters:
   --valid-from  <date-time>         Request the NotBefore field of the cert.
                                       See: $_VALIDITY_WIKI
 
-  -f, --force                       Force install, force cert renewal or override sudo restrictions.
+  -f, --force                       Force install, force cert renewal, override sudo restrictions or allow the ec-256 key length.
   --staging, --test                 Use staging server, for testing.
   --debug [0|1|2|3]                 Output debug info. Defaults to $DEBUG_LEVEL_DEFAULT if argument is omitted.
   --output-insecure                 Output all the sensitive messages.
@@ -8953,8 +9099,11 @@ Parameters:
 
   --dnssleep <seconds>              The time in seconds to wait for all the txt records to propagate in dns api mode.
                                       It's not necessary to use this by default, $PROJECT_NAME polls dns status by DOH automatically.
-  -k, --keylength <bits>            Specifies the domain key length: 2048, 3072, 4096, 8192 or ec-256 (default), ec-384, ec-521.
-  -ak, --accountkeylength <bits>    Specifies the account key length: 2048, 3072, 4096, 8192 or ec-256 (default), ec-384, ec-521.
+  -k, --keylength <bits>            Specifies the domain key length: 2048, 3072, 4096, 8192, ec-256, ec-384 or ec-521, default is $DEFAULT_DOMAIN_KEY_LENGTH.
+                                      ec-256 is no longer recommended and needs '--force'. A renewal moves an ec-256 cert to a new ec-384 key,
+                                      unless the cert was issued with '--keylength ec-256 --force' or signed from your own CSR.
+  -ak, --accountkeylength <bits>    Specifies the account key length: 2048, 3072, 4096, 8192, ec-256, ec-384 or ec-521, default is $DEFAULT_ACCOUNT_KEY_LENGTH.
+                                      ec-256 is no longer recommended and needs '--force'.
   --log [file]                      Specifies the log file. Defaults to \"$DEFAULT_LOG_FILE\" if argument is omitted.
   --log-level <1|2>                 Specifies the log level, default is $DEFAULT_LOG_LEVEL.
   --syslog <0|3|6|7>                Syslog level, 0: disable syslog, 3: error, 6: info, 7: debug.
@@ -9815,7 +9964,9 @@ _process() {
     --log | --logfile)
       _log="1"
       _logfile="$2"
-      if _startswith "$_logfile" '-'; then
+      #the file is optional: there is none to shift when --log is the last argument,
+      #an empty value is still taken, it means the default file
+      if [ "$#" -lt 2 ] || _startswith "$_logfile" '-'; then
         _logfile=""
       else
         shift
@@ -9831,7 +9982,8 @@ _process() {
       shift
       ;;
     --syslog)
-      if ! _startswith "$2" '-'; then
+      #the level is optional, as for --log
+      if [ "$#" -gt 1 ] && ! _startswith "$2" '-'; then
         _syslog="$2"
         shift
       fi
@@ -10015,6 +10167,24 @@ _process() {
       return 1
     fi
   fi
+
+  #The commands that create a new key refuse a deprecated key length before
+  #they start, the others ignore --keylength. A renewal that registers a new
+  #account is checked in _create_account_key.
+  case "${_CMD}" in
+  issue | createDomainKey)
+    if ! _check_keylength "$_keylength" "--keylength"; then
+      return 1
+    fi
+    ;;
+  esac
+  case "${_CMD}" in
+  issue | signcsr | registeraccount | createAccountKey | updateaccountkey)
+    if ! _check_keylength "$_accountkeylength" "--accountkeylength"; then
+      return 1
+    fi
+    ;;
+  esac
 
   if [ "$DEBUG" ]; then
     version

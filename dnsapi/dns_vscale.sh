@@ -38,7 +38,7 @@ dns_vscale_add() {
   _vscale_tmpl_json="{\"type\":\"TXT\",\"name\":\"$_sub_domain.$_domain\",\"content\":\"$txtvalue\"}"
 
   if _vscale_rest POST "domains/$_domain_id/records/" "$_vscale_tmpl_json"; then
-    response=$(printf "%s\n" "$response" | _egrep_o "{\"error\": \".+\"" | cut -d : -f 2)
+    response=$(printf "%s\n" "$response" | _egrep_o "\"error\": \".+\"" | cut -d : -f 2)
     if [ -z "$response" ]; then
       _info "txt record updated success."
       return 0

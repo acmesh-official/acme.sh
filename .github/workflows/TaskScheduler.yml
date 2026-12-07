@@ -1,0 +1,214 @@
+name: TaskScheduler
+on:
+  push:
+    branches:
+      - '*'
+    paths:
+      - '*.sh'
+      - '.github/workflows/TaskScheduler.yml'
+
+  pull_request:
+    branches:
+      - dev
+    paths:
+      - '*.sh'
+      - '.github/workflows/TaskScheduler.yml'
+
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+
+permissions:
+  contents: read
+
+
+#Tests the Windows Task Scheduler job that --install and --install-cronjob add
+#when there is no crontab. Windows.yml installs the cygwin cron package, so it
+#never reaches that code.
+jobs:
+  TaskScheduler:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          #bash.exe of Git for Windows is in "C:\Program Files\Git", a path with a space (issue 5046)
+          - bash: GitBash
+            shell: bash
+          #no --login: /etc/profile is not written for -e, cygwin bin comes first in PATH as in Windows.yml
+          - bash: Cygwin
+            shell: C:\tools\cygwin\bin\bash.exe --noprofile --norc -eo pipefail -o igncr '{0}'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: ${{ matrix.shell }}
+    steps:
+    - name: Set git to use LF
+      shell: cmd
+      run: git config --global core.autocrlf false
+    - uses: actions/checkout@v7
+    - name: Install cygwin base packages with chocolatey
+      if: matrix.bash == 'Cygwin'
+      shell: cmd
+      run: choco install --no-progress cygwin
+    - name: Install cygwin additional packages, but not cron
+      if: matrix.bash == 'Cygwin'
+      shell: cmd
+      run: C:\tools\cygwin\cygwinsetup.exe -qgnNdO -R C:/tools/cygwin -s https://mirrors.kernel.org/sourceware/cygwin/ -P curl,openssl
+    - name: Put cygwin first in PATH
+      if: matrix.bash == 'Cygwin'
+      shell: cmd
+      run: echo C:\tools\cygwin\bin>>%GITHUB_PATH%
+    - name: Set a password for the runner account
+      #schtasks.exe /RU /RP needs the password of the account, which the runner does not know
+      shell: powershell
+      run: |
+          $pw = 'Aa1' + [guid]::NewGuid().ToString('N')
+          Write-Output "::add-mask::$pw"
+          Set-LocalUser -Name $env:USERNAME -Password (ConvertTo-SecureString $pw -AsPlainText -Force)
+          "ACME_WINPW=$pw" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+    - name: Write the task check script
+      shell: pwsh
+      run: |
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\acmetask.ps1" -Value @'
+          #Checks the acme.sh.cron task, runs it and waits for it to end.
+          #Command: the bash arguments the task must have, without quotes.
+          param([string]$Bash, [string]$Command, [string]$LogFile)
+          $ErrorActionPreference = 'Stop'
+          #acme.sh adds the task to the root folder, where the "task is gone" checks look
+          $id = @{ TaskPath = '\'; TaskName = 'acme.sh.cron' }
+          $task = Get-ScheduledTask @id -ErrorAction Stop
+          $action = $task.Actions[0]
+          Write-Output "Execute:   $($action.Execute)"
+          Write-Output "Arguments: $($action.Arguments)"
+          #an unquoted program path ends at the first space, e.g. in "C:\Program Files\Git" (issue 5046)
+          if ($action.Execute.Trim('"') -ne $Bash) {
+            throw "The task runs '$($action.Execute)', expected '$Bash'"
+          }
+          #this checks the script and its options, running the task checks the quoting: no option has
+          #its default value, so an option that is lost or ends up outside the -c argument leaves the
+          #log without a new '===End cron===' line
+          $taskCommand = (($action.Arguments -replace '"', '') -replace '\s+', ' ').Trim()
+          if ($taskCommand -cne $Command) {
+            throw "The task runs bash with '$taskCommand', expected '$Command'"
+          }
+          $triggers = @($task.Triggers)
+          if ($triggers.Count -ne 1 -or $triggers[0].CimClass.CimClassName -ne 'MSFT_TaskDailyTrigger' -or $triggers[0].DaysInterval -ne 1 -or -not $triggers[0].Enabled) {
+            throw "The task does not have one enabled daily trigger: $($triggers | Out-String)"
+          }
+          #acme.sh schedules the task daily at 00:MM, so a run of its own may be under way:
+          #Start-ScheduledTask would be ignored while it runs, let it end first
+          $deadline = (Get-Date).AddMinutes(5)
+          while ((Get-ScheduledTask @id).State -eq 'Running' -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 5
+          }
+          $ends = 0
+          if (Test-Path -LiteralPath $LogFile) {
+            $ends = @(Select-String -LiteralPath $LogFile -SimpleMatch '===End cron===').Count
+          }
+          $lastRun = (Get-ScheduledTaskInfo @id).LastRunTime
+          Start-ScheduledTask @id
+          $deadline = (Get-Date).AddMinutes(5)
+          #waits until the run has started (new LastRunTime) and ended (State, and a result that is not
+          #0x41301 SCHED_S_TASK_RUNNING "The task is currently running.", see
+          #https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-error-and-success-constants)
+          do {
+            Start-Sleep -Seconds 5
+            $info = Get-ScheduledTaskInfo @id
+            $state = (Get-ScheduledTask @id).State
+          } until (($info.LastRunTime -ne $lastRun -and $state -ne 'Running' -and $info.LastTaskResult -ne 0x41301) -or (Get-Date) -gt $deadline)
+          #$info may have been read just before the task ended, read the result of the ended run
+          $info = Get-ScheduledTaskInfo @id
+          Write-Output "State: $state, LastRunTime: $($info.LastRunTime), LastTaskResult: $($info.LastTaskResult)"
+          if ($info.LastRunTime -eq $lastRun) {
+            throw 'The task did not start in 5 minutes'
+          }
+          if ($state -eq 'Running') {
+            throw 'The task did not end in 5 minutes'
+          }
+          if ($info.LastTaskResult -ne 0) {
+            throw "The task exited with $($info.LastTaskResult)"
+          }
+          if (-not (Test-Path -LiteralPath $LogFile)) {
+            throw "The task did not write the log file $LogFile"
+          }
+          Get-Content -LiteralPath $LogFile -Tail 5
+          if (@(Select-String -LiteralPath $LogFile -SimpleMatch '===End cron===').Count -le $ends) {
+            throw "No new '===End cron===' line in $LogFile, the task did not run acme.sh --cron"
+          }
+          '@
+    - name: Check the shell
+      env:
+        ACME_BASH_KIND: ${{ matrix.bash }}
+      run: |
+          #acme.sh uses the Windows scheduler only when there is no crontab
+          if command -v crontab; then
+            echo "crontab exists, acme.sh would not use the Windows scheduler"
+            exit 1
+          fi
+          command -v cygpath
+          command -v schtasks.exe
+          #the log files below are in HOME, which a cygwin shell without --login does not create
+          mkdir -p "$HOME"
+          #command substitutions go to variables first: inside an echo argument a failure would not stop the step
+          bashpath="$(which bash)"
+          winbash="$(cygpath -w "$bashpath")"
+          echo "bash: $winbash"
+          #acme.sh finds bash the same way: make sure it is the bash this leg is meant to test
+          case "$ACME_BASH_KIND:$winbash" in
+          "GitBash:"*" "*) ;;
+          "Cygwin:C:\\tools\\cygwin\\bin\\"*) ;;
+          *)
+            echo "This is not the bash of $ACME_BASH_KIND"
+            exit 1
+            ;;
+          esac
+          envfile="$(cygpath -u "$GITHUB_ENV")"
+          echo "ACME_WINBASH=$winbash" >>"$envfile"
+    - name: Install acme.sh, which adds the scheduler task
+      run: |
+          #--log saves LOG_FILE in account.conf, so the task's acme.sh --cron writes that log.
+          #Not the default home: acme.sh --cron without the --home option must not find that account.conf.
+          printf '%s\n' "$ACME_WINPW" | ./acme.sh --install --home "$HOME/acme-install" --log "$HOME/acme-install.log"
+          envfile="$(cygpath -u "$GITHUB_ENV")"
+          tasklog="$(cygpath -w "$HOME/acme-install.log")"
+          #the task must run the installed copy
+          echo "ACME_TASKCMD=-l -c $HOME/acme-install/acme.sh --cron --home $HOME/acme-install" >>"$envfile"
+          echo "ACME_TASKLOG=$tasklog" >>"$envfile"
+    - name: Run the scheduler task
+      shell: pwsh
+      run: '& "$env:RUNNER_TEMP\acmetask.ps1" -Bash $env:ACME_WINBASH -Command $env:ACME_TASKCMD -LogFile $env:ACME_TASKLOG'
+    - name: Uninstall acme.sh, which removes the scheduler task
+      run: ./acme.sh --uninstall --home "$HOME/acme-install"
+    - name: Check that the scheduler task is gone
+      shell: pwsh
+      run: |
+          #lists every task: a failed query must not pass as a removed task
+          if (Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'acme.sh.cron' }) {
+            throw 'acme.sh --uninstall left the acme.sh.cron task'
+          }
+    - name: Add the scheduler task from a script dir with a space, with --config-home
+      run: |
+          mkdir -p "$HOME/script dir" "$HOME/acme-home" "$HOME/acme-conf"
+          cp acme.sh "$HOME/script dir/"
+          chmod +x "$HOME/script dir/acme.sh"
+          printf '%s\n' "$ACME_WINPW" | "$HOME/script dir/acme.sh" --install-cronjob --home "$HOME/acme-home" --config-home "$HOME/acme-conf" --log "$HOME/acme-scriptdir.log"
+          envfile="$(cygpath -u "$GITHUB_ENV")"
+          tasklog="$(cygpath -w "$HOME/acme-scriptdir.log")"
+          #--home holds no acme.sh, so the task must run this script, found with readlink -f like acme.sh does
+          script="$(readlink -f "$HOME/script dir/acme.sh")"
+          echo "ACME_TASKCMD=-l -c $script --cron --home $HOME/acme-home --config-home $HOME/acme-conf" >>"$envfile"
+          echo "ACME_TASKLOG=$tasklog" >>"$envfile"
+    - name: Run the scheduler task
+      shell: pwsh
+      run: '& "$env:RUNNER_TEMP\acmetask.ps1" -Bash $env:ACME_WINBASH -Command $env:ACME_TASKCMD -LogFile $env:ACME_TASKLOG'
+    - name: Remove the scheduler task with --uninstall-cronjob
+      run: '"$HOME/script dir/acme.sh" --uninstall-cronjob'
+    - name: Check that the scheduler task is gone
+      shell: pwsh
+      run: |
+          #lists every task: a failed query must not pass as a removed task
+          if (Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -eq '\' -and $_.TaskName -eq 'acme.sh.cron' }) {
+            throw 'acme.sh --uninstall-cronjob left the acme.sh.cron task'
+          }
