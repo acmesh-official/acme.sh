@@ -34,9 +34,12 @@ dns_bunny_add() {
   _debug txtvalue "$txtvalue"
 
   ## save the env vars (key and domain split location) for later automated use
-  _saveaccountconf_mutable BUNNY_API_KEY "$BUNNY_API_KEY"
   if [ -n "$BUNNY_ZONE_ID" ]; then
-    _saveaccountconf_mutable BUNNY_ZONE_ID "$BUNNY_ZONE_ID"
+    _savedomainconf BUNNY_API_KEY "$BUNNY_API_KEY"
+    _savedomainconf BUNNY_ZONE_ID "$BUNNY_ZONE_ID"
+  else
+    _saveaccountconf_mutable BUNNY_API_KEY "$BUNNY_API_KEY"
+    _clearaccountconf_mutable BUNNY_ZONE_ID
   fi
 
   ## split the domain for Bunny API
@@ -198,7 +201,7 @@ _get_base_domain() {
       return 1
     fi
     _debug2 zone "$zone"
-    _domain="$(echo "$zone" | _egrep_o "\"Domain\"\s*:\s*\"[^\"]*\"" | head -n 1 | cut -d '"' -f 4 | _lower_case)"
+    _domain="$(echo "$zone" | _egrep_o "\"Domain\"\s*:\s*\"[^\"]*\"" | _head_n 1 | cut -d '"' -f 4 | _lower_case)"
     if [ -z "$_domain" ]; then
       _err "No domain found for BUNNY_ZONE_ID $BUNNY_ZONE_ID."
       return 1
