@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 
-VER=3.1.8
+VER=3.1.9
 
 PROJECT_NAME="acme.sh"
 
