@@ -63,7 +63,7 @@ peplink_deploy() {
   _savedeployconf PEPLINK_Scheme "$PEPLINK_Scheme"
   _savedeployconf PEPLINK_Port "$PEPLINK_Port"
 
-  # Default vaules for certificate type, scheme, and port
+  # Default values for certificate type, scheme, and port
   [ -n "${PEPLINK_Certtype}" ] || PEPLINK_Certtype="webadmin"
   [ -n "${PEPLINK_Scheme}" ] || PEPLINK_Scheme="https"
   [ -n "${PEPLINK_Port}" ] || PEPLINK_Port="443"
