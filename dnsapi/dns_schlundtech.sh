@@ -6,6 +6,7 @@ Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_schlundtech
 Options:
  SCHLUNDTECH_USER Username
  SCHLUNDTECH_PASSWORD Password
+ SCHLUNDTECH_TOTP_SECRET Base32 TOTP shared secret. Required only if the account has 2FA enabled. Requires oathtool.
 Issues: github.com/acmesh-official/acme.sh/issues/2246
 Author: @mod242
 '
@@ -21,14 +22,24 @@ dns_schlundtech_add() {
 
   SCHLUNDTECH_USER="${SCHLUNDTECH_USER:-$(_readaccountconf_mutable SCHLUNDTECH_USER)}"
   SCHLUNDTECH_PASSWORD="${SCHLUNDTECH_PASSWORD:-$(_readaccountconf_mutable SCHLUNDTECH_PASSWORD)}"
+  SCHLUNDTECH_TOTP_SECRET="${SCHLUNDTECH_TOTP_SECRET:-$(_readaccountconf_mutable SCHLUNDTECH_TOTP_SECRET)}"
 
   if [ -z "$SCHLUNDTECH_USER" ] || [ -z "$SCHLUNDTECH_PASSWORD" ]; then
     _err "You didn't specify schlundtech user and password."
     return 1
   fi
 
+  if ! _schlundtech_gen_token; then
+    return 1
+  fi
+
   _saveaccountconf_mutable SCHLUNDTECH_USER "$SCHLUNDTECH_USER"
   _saveaccountconf_mutable SCHLUNDTECH_PASSWORD "$SCHLUNDTECH_PASSWORD"
+  if [ -n "$SCHLUNDTECH_TOTP_SECRET" ]; then
+    _saveaccountconf_mutable SCHLUNDTECH_TOTP_SECRET "$SCHLUNDTECH_TOTP_SECRET"
+  else
+    _clearaccountconf_mutable SCHLUNDTECH_TOTP_SECRET
+  fi
 
   _debug "First detect the root zone"
 
@@ -62,9 +73,14 @@ dns_schlundtech_rm() {
 
   SCHLUNDTECH_USER="${SCHLUNDTECH_USER:-$(_readaccountconf_mutable SCHLUNDTECH_USER)}"
   SCHLUNDTECH_PASSWORD="${SCHLUNDTECH_PASSWORD:-$(_readaccountconf_mutable SCHLUNDTECH_PASSWORD)}"
+  SCHLUNDTECH_TOTP_SECRET="${SCHLUNDTECH_TOTP_SECRET:-$(_readaccountconf_mutable SCHLUNDTECH_TOTP_SECRET)}"
 
   if [ -z "$SCHLUNDTECH_USER" ] || [ -z "$SCHLUNDTECH_PASSWORD" ]; then
     _err "You didn't specify schlundtech user and password."
+    return 1
+  fi
+
+  if ! _schlundtech_gen_token; then
     return 1
   fi
 
@@ -92,6 +108,31 @@ dns_schlundtech_rm() {
 }
 
 ####################  Private functions below ##################################
+
+# Escape the XML special characters in credentials so that a password
+# containing & < > ' or " does not break the request document.
+_schlundtech_xml_encode() {
+  sed "s/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g;s/'/\&apos;/g;s/\"/\&quot;/g"
+}
+
+# Mint a TOTP code from SCHLUNDTECH_TOTP_SECRET into _schlundtech_token.
+# Leaves the token empty and returns 0 when no secret is configured.
+_schlundtech_gen_token() {
+  _schlundtech_token=""
+  if [ -z "$SCHLUNDTECH_TOTP_SECRET" ]; then
+    return 0
+  fi
+  if ! _exists oathtool; then
+    _err "oathtool is required to use SCHLUNDTECH_TOTP_SECRET for 2FA. Please install oath-toolkit."
+    return 1
+  fi
+  _schlundtech_token="$(oathtool --base32 --totp "$SCHLUNDTECH_TOTP_SECRET" 2>/dev/null)"
+  if [ -z "$_schlundtech_token" ]; then
+    _err "Failed to generate TOTP code from SCHLUNDTECH_TOTP_SECRET."
+    return 1
+  fi
+  return 0
+}
 
 # Arguments:
 #   fulldomain
@@ -136,11 +177,19 @@ _get_autodns_zone() {
 }
 
 _build_request_auth_xml() {
+  _auth_user="$(printf "%s" "$SCHLUNDTECH_USER" | _schlundtech_xml_encode)"
+  _auth_password="$(printf "%s" "$SCHLUNDTECH_PASSWORD" | _schlundtech_xml_encode)"
+  _auth_token=""
+  # A TOTP code is only valid for 30 seconds, so mint a fresh one per request.
+  if _schlundtech_gen_token && [ -n "$_schlundtech_token" ]; then
+    _auth_token="
+    <token>$_schlundtech_token</token>"
+  fi
   printf "<auth>
     <user>%s</user>
     <password>%s</password>
-    <context>10</context>
-  </auth>" "$SCHLUNDTECH_USER" "$SCHLUNDTECH_PASSWORD"
+    <context>10</context>%s
+  </auth>" "$_auth_user" "$_auth_password" "$_auth_token"
 }
 
 # Arguments:
