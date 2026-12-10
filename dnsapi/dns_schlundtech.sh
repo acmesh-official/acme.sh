@@ -6,7 +6,7 @@ Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_schlundtech
 Options:
  SCHLUNDTECH_USER Username
  SCHLUNDTECH_PASSWORD Password
- SCHLUNDTECH_TOTP_SECRET Base32 TOTP shared secret. Required only if the account has 2FA enabled. Requires oathtool.
+ SCHLUNDTECH_TOTP_SECRET Base32 TOTP shared secret. Required only if the account has 2FA enabled.
 Issues: github.com/acmesh-official/acme.sh/issues/2246
 Author: @mod242
 '
@@ -115,22 +115,59 @@ _schlundtech_xml_encode() {
   sed "s/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g;s/'/\&apos;/g;s/\"/\&quot;/g"
 }
 
-# Mint a TOTP code from SCHLUNDTECH_TOTP_SECRET into _schlundtech_token.
-# Leaves the token empty and returns 0 when no secret is configured.
+# Decode a base32 secret (RFC 4648 alphabet) into hex, for _hmac.
+_schlundtech_b32decode() {
+  _b32_chars="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+  _b32="$(printf "%s" "$1" | tr "[:lower:]" "[:upper:]" | tr -d " =\r\n\t")"
+  _b32_acc=0
+  _b32_bits=0
+  _b32_hex=""
+  while [ -n "$_b32" ]; do
+    _b32_c="${_b32%"${_b32#?}"}"
+    _b32="${_b32#?}"
+    _b32_rest="${_b32_chars#*"$_b32_c"}"
+    _b32_v=$((${#_b32_chars} - ${#_b32_rest} - 1))
+    if [ "$_b32_v" -lt 0 ]; then
+      _err "SCHLUNDTECH_TOTP_SECRET is not base32."
+      return 1
+    fi
+    _b32_acc=$((_b32_acc * 32 + _b32_v))
+    _b32_bits=$((_b32_bits + 5))
+    while [ "$_b32_bits" -ge 8 ]; do
+      _b32_bits=$((_b32_bits - 8))
+      _b32_hex="$_b32_hex$(printf "%02x" "$(((_b32_acc >> _b32_bits) & 255))")"
+      _b32_acc=$((_b32_acc & ((1 << _b32_bits) - 1)))
+    done
+  done
+  printf "%s" "$_b32_hex"
+}
+
+# Mint a TOTP code (RFC 6238, SHA1, 6 digits) from SCHLUNDTECH_TOTP_SECRET into
+# _schlundtech_token. Leaves the token empty and returns 0 when no secret is
+# configured. Built on _hmac and _h2b, so no external tool is needed.
 _schlundtech_gen_token() {
   _schlundtech_token=""
   if [ -z "$SCHLUNDTECH_TOTP_SECRET" ]; then
     return 0
   fi
-  if ! _exists oathtool; then
-    _err "oathtool is required to use SCHLUNDTECH_TOTP_SECRET for 2FA. Please install oath-toolkit."
+  _totp_key="$(_schlundtech_b32decode "$SCHLUNDTECH_TOTP_SECRET")" || return 1
+  if [ -z "$_totp_key" ]; then
+    _err "Failed to decode SCHLUNDTECH_TOTP_SECRET."
     return 1
   fi
-  _schlundtech_token="$(oathtool --base32 --totp "$SCHLUNDTECH_TOTP_SECRET" 2>/dev/null)"
-  if [ -z "$_schlundtech_token" ]; then
-    _err "Failed to generate TOTP code from SCHLUNDTECH_TOTP_SECRET."
+  _totp_counter="$(printf "%016x" "$(($(_time) / 30))")"
+  _totp_mac="$(printf "%s" "$_totp_counter" | _h2b | _hmac sha1 "$_totp_key" 1)"
+  if [ -z "$_totp_mac" ]; then
+    _err "Failed to compute a TOTP code from SCHLUNDTECH_TOTP_SECRET."
     return 1
   fi
+  # Dynamic truncation: the low nibble of the last byte selects the 4 byte block.
+  _totp_off=$((0x$(printf "%s" "$_totp_mac" | cut -c40)))
+  _totp_bin="$(printf "%s" "$_totp_mac" | cut -c$((_totp_off * 2 + 1))-$((_totp_off * 2 + 8)))"
+  # Clear the top bit, so the value stays below 2^31 on 32 bit shells as well.
+  _totp_first="${_totp_bin%"${_totp_bin#?}"}"
+  _totp_bin="$(printf "%x%s" "$((0x$_totp_first & 7))" "${_totp_bin#?}")"
+  _schlundtech_token="$(printf "%06d" "$((0x$_totp_bin % 1000000))")"
   return 0
 }
 
