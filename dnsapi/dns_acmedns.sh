@@ -8,12 +8,13 @@ Options:
  ACMEDNS_USERNAME Username. Optional.
  ACMEDNS_PASSWORD Password. Optional.
  ACMEDNS_SUBDOMAIN Subdomain. Optional.
+ ACMEDNS_STORAGE JSON config. Optional.
  ACMEDNS_BASE_URL API endpoint. Default: "https://auth.acme-dns.io".
 Issues: github.com/dampfklon/acme.sh
 Author: Wolfgang Ebner, Sven Neubuaer
 '
 
-########  Public functions #####################
+########## Public functions ##########
 
 #Usage: dns_acmedns_add   _acme-challenge.www.domain.com   "XKrxpRBosdIKFzxW_CT3KLZNf6q0HG9i01zxXp5CPBs"
 # Used to add txt record
@@ -32,14 +33,25 @@ dns_acmedns_add() {
   ACMEDNS_SUBDOMAIN="${ACMEDNS_SUBDOMAIN:-$(_readaccountconf_mutable ACMEDNS_SUBDOMAIN)}"
   _clearaccountconf_mutable ACMEDNS_SUBDOMAIN
 
+  # Load per-domain config
   ACMEDNS_BASE_URL="${ACMEDNS_BASE_URL:-$(_readdomainconf ACMEDNS_BASE_URL)}"
   ACMEDNS_USERNAME="${ACMEDNS_USERNAME:-$(_readdomainconf ACMEDNS_USERNAME)}"
   ACMEDNS_PASSWORD="${ACMEDNS_PASSWORD:-$(_readdomainconf ACMEDNS_PASSWORD)}"
   ACMEDNS_SUBDOMAIN="${ACMEDNS_SUBDOMAIN:-$(_readdomainconf ACMEDNS_SUBDOMAIN)}"
+  ACMEDNS_STORAGE="${ACMEDNS_STORAGE:-$(_readdomainconf ACMEDNS_STORAGE)}"
 
-  #for compatibility: old versions stored ACMEDNS_UPDATE_URL in the account
-  #conf (issue 3899). Do not clear it here: it must stay available for the
-  #other domains that have not migrated to their domain conf yet.
+  # Explicit storage is authoritative for every challenge domain.
+  _acmedns_server_url=""
+  if [ "$ACMEDNS_STORAGE" ]; then
+    if ! _acmedns_lookup_from_json "$fulldomain"; then
+      _err "No entry for ${fulldomain#_acme-challenge.} in $ACMEDNS_STORAGE"
+      return 1
+    fi
+  fi
+
+  # For compatibility: old versions stored ACMEDNS_UPDATE_URL in the account
+  # conf (issue 3899). Do not clear it here: it must stay available for the
+  # other domains that have not migrated to their domain conf yet.
   if [ -z "$ACMEDNS_BASE_URL" ]; then
     _acmedns_update_url="$(_readaccountconf_mutable ACMEDNS_UPDATE_URL)"
     if [ "$_acmedns_update_url" ]; then
@@ -47,11 +59,10 @@ dns_acmedns_add() {
     fi
   fi
 
-  if [ "$ACMEDNS_BASE_URL" = "" ]; then
-    ACMEDNS_BASE_URL="https://auth.acme-dns.io"
-  fi
+  # Default acme-dns endpoint
+  [ -z "$ACMEDNS_BASE_URL" ] && ACMEDNS_BASE_URL="https://auth.acme-dns.io"
 
-  ACMEDNS_UPDATE_URL="$ACMEDNS_BASE_URL/update"
+  ACMEDNS_UPDATE_URL="${_acmedns_server_url:-$ACMEDNS_BASE_URL}/update"
   ACMEDNS_REGISTER_URL="$ACMEDNS_BASE_URL/register"
 
   if [ -z "$ACMEDNS_USERNAME" ] || [ -z "$ACMEDNS_PASSWORD" ]; then
@@ -71,10 +82,21 @@ dns_acmedns_add() {
     read -r _
   fi
 
+  # Save per-domain config
   _savedomainconf ACMEDNS_BASE_URL "$ACMEDNS_BASE_URL"
-  _savedomainconf ACMEDNS_USERNAME "$ACMEDNS_USERNAME"
-  _savedomainconf ACMEDNS_PASSWORD "$ACMEDNS_PASSWORD"
-  _savedomainconf ACMEDNS_SUBDOMAIN "$ACMEDNS_SUBDOMAIN"
+
+  # Save either JSON storage or credentials (mutually exclusive)
+  if [ "$ACMEDNS_STORAGE" ]; then
+    _savedomainconf ACMEDNS_STORAGE "$ACMEDNS_STORAGE"
+    _cleardomainconf ACMEDNS_USERNAME
+    _cleardomainconf ACMEDNS_PASSWORD
+    _cleardomainconf ACMEDNS_SUBDOMAIN
+  else
+    _savedomainconf ACMEDNS_USERNAME "$ACMEDNS_USERNAME"
+    _savedomainconf ACMEDNS_PASSWORD "$ACMEDNS_PASSWORD"
+    _savedomainconf ACMEDNS_SUBDOMAIN "$ACMEDNS_SUBDOMAIN"
+    _cleardomainconf ACMEDNS_STORAGE
+  fi
 
   export _H1="X-Api-User: $ACMEDNS_USERNAME"
   export _H2="X-Api-Key: $ACMEDNS_PASSWORD"
@@ -88,7 +110,6 @@ dns_acmedns_add() {
     _err "invalid response of acme-dns"
     return 1
   fi
-
 }
 
 #Usage: fulldomain txtvalue
@@ -101,4 +122,37 @@ dns_acmedns_rm() {
   _debug "txtvalue $txtvalue"
 }
 
-####################  Private functions below ##################################
+########## Private functions ##########
+
+_acmedns_lookup_from_json() {
+  _acmedns_fulldomain="$1"
+  _acmedns_domain="${_acmedns_fulldomain#_acme-challenge.}"
+
+  [ ! -f "$ACMEDNS_STORAGE" ] && return 1
+
+  # Escape dots in the domain for use in sed
+  _acmedns_safe_domain=$(printf '%s\n' "$_acmedns_domain" | sed 's/\./\\./g')
+
+  # Isolate one domain object even when the storage file is a single line.
+  _acmedns_json="$(tr -d '\r\n\t' <"$ACMEDNS_STORAGE")"
+  _acmedns_entry="$(
+    printf '%s\n' "$_acmedns_json" |
+      sed -n "s/.*\"$_acmedns_safe_domain\"[ ]*:[ ]*{\([^}]*\)}.*/\1/p"
+  )"
+  [ -z "$_acmedns_entry" ] && return 1
+
+  _acmedns_server_url="$(echo "$_acmedns_entry" | sed -n 's/.*"server_url"[ ]*:[ ]*"\([^"]*\)".*/\1/p')"
+  _acmedns_username="$(echo "$_acmedns_entry" | sed -n 's/.*"username"[ ]*:[ ]*"\([^"]*\)".*/\1/p')"
+  _acmedns_password="$(echo "$_acmedns_entry" | sed -n 's/.*"password"[ ]*:[ ]*"\([^"]*\)".*/\1/p')"
+  _acmedns_subdomain="$(echo "$_acmedns_entry" | sed -n 's/.*"subdomain"[ ]*:[ ]*"\([^"]*\)".*/\1/p')"
+
+  if [ -z "$_acmedns_username" ] || [ -z "$_acmedns_password" ] || [ -z "$_acmedns_subdomain" ]; then
+    return 1
+  fi
+
+  [ -n "$_acmedns_username" ] && ACMEDNS_USERNAME="$_acmedns_username"
+  [ -n "$_acmedns_password" ] && ACMEDNS_PASSWORD="$_acmedns_password"
+  [ -n "$_acmedns_subdomain" ] && ACMEDNS_SUBDOMAIN="$_acmedns_subdomain"
+
+  return 0
+}
