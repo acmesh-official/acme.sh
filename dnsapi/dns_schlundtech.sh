@@ -4,9 +4,10 @@ dns_schlundtech_info='SchlundTech.de
 Site: SchlundTech.de
 Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_schlundtech
 Options:
- SCHLUNDTECH_USER Username
- SCHLUNDTECH_PASSWORD Password
- SCHLUNDTECH_TOTP_SECRET Base32 TOTP shared secret. Required only if the account has 2FA enabled.
+ SCHLUNDTECH_API_KEY API key (User management > API). Optional. Use instead of username and password. Needs zone read and update permissions.
+ SCHLUNDTECH_USER Username. Not needed with SCHLUNDTECH_API_KEY.
+ SCHLUNDTECH_PASSWORD Password. Not needed with SCHLUNDTECH_API_KEY.
+ SCHLUNDTECH_TOTP_SECRET Base32 TOTP shared secret. Optional. Required only if the account has 2FA enabled and no API key is used.
 Issues: github.com/acmesh-official/acme.sh/issues/2246
 Author: @mod242
 '
@@ -20,25 +21,18 @@ dns_schlundtech_add() {
   fulldomain="$1"
   txtvalue="$2"
 
-  SCHLUNDTECH_USER="${SCHLUNDTECH_USER:-$(_readaccountconf_mutable SCHLUNDTECH_USER)}"
-  SCHLUNDTECH_PASSWORD="${SCHLUNDTECH_PASSWORD:-$(_readaccountconf_mutable SCHLUNDTECH_PASSWORD)}"
-  SCHLUNDTECH_TOTP_SECRET="${SCHLUNDTECH_TOTP_SECRET:-$(_readaccountconf_mutable SCHLUNDTECH_TOTP_SECRET)}"
-
-  if [ -z "$SCHLUNDTECH_USER" ] || [ -z "$SCHLUNDTECH_PASSWORD" ]; then
-    _err "You didn't specify schlundtech user and password."
+  if ! _schlundtech_load_credentials; then
     return 1
   fi
 
-  if ! _schlundtech_gen_token; then
-    return 1
-  fi
-
-  _saveaccountconf_mutable SCHLUNDTECH_USER "$SCHLUNDTECH_USER"
-  _saveaccountconf_mutable SCHLUNDTECH_PASSWORD "$SCHLUNDTECH_PASSWORD"
-  if [ -n "$SCHLUNDTECH_TOTP_SECRET" ]; then
-    _saveaccountconf_mutable SCHLUNDTECH_TOTP_SECRET "$SCHLUNDTECH_TOTP_SECRET"
+  if [ -n "$SCHLUNDTECH_API_KEY" ]; then
+    _saveaccountconf_mutable SCHLUNDTECH_API_KEY "$SCHLUNDTECH_API_KEY"
   else
-    _clearaccountconf_mutable SCHLUNDTECH_TOTP_SECRET
+    _saveaccountconf_mutable SCHLUNDTECH_USER "$SCHLUNDTECH_USER"
+    _saveaccountconf_mutable SCHLUNDTECH_PASSWORD "$SCHLUNDTECH_PASSWORD"
+    if [ -n "$SCHLUNDTECH_TOTP_SECRET" ]; then
+      _saveaccountconf_mutable SCHLUNDTECH_TOTP_SECRET "$SCHLUNDTECH_TOTP_SECRET"
+    fi
   fi
 
   _debug "First detect the root zone"
@@ -71,16 +65,7 @@ dns_schlundtech_rm() {
   fulldomain="$1"
   txtvalue="$2"
 
-  SCHLUNDTECH_USER="${SCHLUNDTECH_USER:-$(_readaccountconf_mutable SCHLUNDTECH_USER)}"
-  SCHLUNDTECH_PASSWORD="${SCHLUNDTECH_PASSWORD:-$(_readaccountconf_mutable SCHLUNDTECH_PASSWORD)}"
-  SCHLUNDTECH_TOTP_SECRET="${SCHLUNDTECH_TOTP_SECRET:-$(_readaccountconf_mutable SCHLUNDTECH_TOTP_SECRET)}"
-
-  if [ -z "$SCHLUNDTECH_USER" ] || [ -z "$SCHLUNDTECH_PASSWORD" ]; then
-    _err "You didn't specify schlundtech user and password."
-    return 1
-  fi
-
-  if ! _schlundtech_gen_token; then
+  if ! _schlundtech_load_credentials; then
     return 1
   fi
 
@@ -109,14 +94,48 @@ dns_schlundtech_rm() {
 
 ####################  Private functions below ##################################
 
-# Escape the XML special characters in credentials so that a password
-# containing & < > ' or " does not break the request document.
+# Reads SCHLUNDTECH_API_KEY or SCHLUNDTECH_USER, SCHLUNDTECH_PASSWORD and the
+# optional SCHLUNDTECH_TOTP_SECRET from the environment or the account config
+# and validates them. The two ways of authentication are exclusive: either the
+# API key or the username with password and optional TOTP secret.
+_schlundtech_load_credentials() {
+  SCHLUNDTECH_API_KEY="${SCHLUNDTECH_API_KEY:-$(_readaccountconf_mutable SCHLUNDTECH_API_KEY)}"
+  SCHLUNDTECH_USER="${SCHLUNDTECH_USER:-$(_readaccountconf_mutable SCHLUNDTECH_USER)}"
+  SCHLUNDTECH_PASSWORD="${SCHLUNDTECH_PASSWORD:-$(_readaccountconf_mutable SCHLUNDTECH_PASSWORD)}"
+  SCHLUNDTECH_TOTP_SECRET="${SCHLUNDTECH_TOTP_SECRET:-$(_readaccountconf_mutable SCHLUNDTECH_TOTP_SECRET)}"
+
+  if [ -n "$SCHLUNDTECH_API_KEY" ]; then
+    if [ -n "$SCHLUNDTECH_USER" ] || [ -n "$SCHLUNDTECH_PASSWORD" ] || [ -n "$SCHLUNDTECH_TOTP_SECRET" ]; then
+      _err "Set either SCHLUNDTECH_API_KEY or SCHLUNDTECH_USER with SCHLUNDTECH_PASSWORD, not both. Unset the one you do not want, it may also still sit in the account config."
+      return 1
+    fi
+    _debug "Using the schlundtech API key"
+    return 0
+  fi
+
+  if [ -z "$SCHLUNDTECH_USER" ] || [ -z "$SCHLUNDTECH_PASSWORD" ]; then
+    _err "You didn't specify schlundtech API key or user and password."
+    return 1
+  fi
+
+  if [ -n "$SCHLUNDTECH_TOTP_SECRET" ]; then
+    if ! _schlundtech_gen_token; then
+      return 1
+    fi
+  fi
+
+  return 0
+}
+
+# Escapes the XML special characters (& < > ' ") from stdin. The newline in the
+# printf calls below matters: /usr/bin/sed on Oracle Solaris drops a last line
+# without a trailing newline, which emptied the credentials there.
 _schlundtech_xml_encode() {
   sed "s/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g;s/'/\&apos;/g;s/\"/\&quot;/g"
 }
 
-# Decode a base32 secret (RFC 4648 alphabet) into hex, for _hmac.
-_schlundtech_b32decode() {
+# Decodes a base32 secret (RFC 4648 alphabet) into hex, for _hmac.
+_schlundtech_b32_decode() {
   _b32_chars="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
   _b32="$(printf "%s" "$1" | tr "[:lower:]" "[:upper:]" | tr -d " =\r\n\t")"
   _b32_acc=0
@@ -128,7 +147,7 @@ _schlundtech_b32decode() {
     _b32_rest="${_b32_chars#*"$_b32_c"}"
     _b32_v=$((${#_b32_chars} - ${#_b32_rest} - 1))
     if [ "$_b32_v" -lt 0 ]; then
-      _err "SCHLUNDTECH_TOTP_SECRET is not base32."
+      _err "SCHLUNDTECH_TOTP_SECRET is not a base32 secret."
       return 1
     fi
     _b32_acc=$((_b32_acc * 32 + _b32_v))
@@ -142,20 +161,15 @@ _schlundtech_b32decode() {
   printf "%s" "$_b32_hex"
 }
 
-# Mint a TOTP code (RFC 6238, SHA1, 6 digits) from SCHLUNDTECH_TOTP_SECRET into
-# _schlundtech_token. Leaves the token empty and returns 0 when no secret is
-# configured. Built on _hmac and _h2b, so no external tool is needed.
-_schlundtech_gen_token() {
-  _schlundtech_token=""
-  if [ -z "$SCHLUNDTECH_TOTP_SECRET" ]; then
-    return 0
-  fi
-  _totp_key="$(_schlundtech_b32decode "$SCHLUNDTECH_TOTP_SECRET")" || return 1
+# Prints a TOTP code (RFC 6238, SHA1, 6 digits) for SCHLUNDTECH_TOTP_SECRET,
+# computed from _hmac, for systems without oathtool.
+_schlundtech_totp_shell() {
+  _totp_key="$(_schlundtech_b32_decode "$SCHLUNDTECH_TOTP_SECRET")" || return 1
   if [ -z "$_totp_key" ]; then
     _err "Failed to decode SCHLUNDTECH_TOTP_SECRET."
     return 1
   fi
-  _totp_counter="$(printf "%016x" "$(($(_time) / 30))")"
+  _totp_counter="$(printf "%016x" "$(_math "$(_time)" / 30)")"
   _totp_mac="$(printf "%s" "$_totp_counter" | _h2b | _hmac sha1 "$_totp_key" 1)"
   if [ -z "$_totp_mac" ]; then
     _err "Failed to compute a TOTP code from SCHLUNDTECH_TOTP_SECRET."
@@ -164,10 +178,29 @@ _schlundtech_gen_token() {
   # Dynamic truncation: the low nibble of the last byte selects the 4 byte block.
   _totp_off=$((0x$(printf "%s" "$_totp_mac" | cut -c40)))
   _totp_bin="$(printf "%s" "$_totp_mac" | cut -c$((_totp_off * 2 + 1))-$((_totp_off * 2 + 8)))"
-  # Clear the top bit, so the value stays below 2^31 on 32 bit shells as well.
+  # Clear the top bit, so that the value stays below 2^31 on 32 bit shells.
   _totp_first="${_totp_bin%"${_totp_bin#?}"}"
   _totp_bin="$(printf "%x%s" "$((0x$_totp_first & 7))" "${_totp_bin#?}")"
-  _schlundtech_token="$(printf "%06d" "$((0x$_totp_bin % 1000000))")"
+  printf "%06d" "$((0x$_totp_bin % 1000000))"
+}
+
+# Mints a fresh TOTP code for accounts with two-factor authentication into
+# _schlundtech_token. Returns 0 with an empty token when no secret is set.
+# oathtool is used when present, the code is computed here otherwise.
+_schlundtech_gen_token() {
+  _schlundtech_token=""
+  if [ -z "$SCHLUNDTECH_TOTP_SECRET" ]; then
+    return 0
+  fi
+  if _exists oathtool; then
+    _schlundtech_token="$(oathtool --base32 --totp "$SCHLUNDTECH_TOTP_SECRET" 2>/dev/null)"
+  else
+    _schlundtech_token="$(_schlundtech_totp_shell)" || return 1
+  fi
+  if [ -z "$_schlundtech_token" ]; then
+    _err "Failed to generate a TOTP code from SCHLUNDTECH_TOTP_SECRET."
+    return 1
+  fi
   return 0
 }
 
@@ -213,24 +246,32 @@ _get_autodns_zone() {
   return 1
 }
 
+# Prints the auth block, or nothing when the API key is used.
 _build_request_auth_xml() {
-  _schlundtech_auth_user="$(printf "%s\n" "$SCHLUNDTECH_USER" | _schlundtech_xml_encode)"
-  _schlundtech_auth_pass="$(printf "%s\n" "$SCHLUNDTECH_PASSWORD" | _schlundtech_xml_encode)"
+  if [ -n "$SCHLUNDTECH_API_KEY" ]; then
+    # The key travels as HTTP header, the request carries no auth block.
+    return 0
+  fi
+
+  if ! _schlundtech_gen_token; then
+    return 1
+  fi
+
   _schlundtech_token_xml=""
-  # A TOTP code is only valid for 30 seconds, so mint a fresh one per request.
-  if _schlundtech_gen_token && [ -n "$_schlundtech_token" ]; then
+  if [ -n "$_schlundtech_token" ]; then
     _schlundtech_token_xml="
     <token>$_schlundtech_token</token>"
   fi
+
   printf "<auth>
     <user>%s</user>
     <password>%s</password>
     <context>10</context>%s
-  </auth>" "$_schlundtech_auth_user" "$_schlundtech_auth_pass" "$_schlundtech_token_xml"
+  </auth>" "$(printf "%s\n" "$SCHLUNDTECH_USER" | _schlundtech_xml_encode)" "$(printf "%s\n" "$SCHLUNDTECH_PASSWORD" | _schlundtech_xml_encode)" "$_schlundtech_token_xml"
 }
 
 # Arguments:
-#   zone
+# zone
 _build_zone_inquire_xml() {
   printf "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
   <request>
@@ -251,10 +292,10 @@ _build_zone_inquire_xml() {
 }
 
 # Arguments:
-#   zone
-#   subdomain
-#   txtvalue
-#   system_ns
+# zone
+# subdomain
+# txtvalue
+# system_ns
 _build_zone_update_xml() {
   printf "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
   <request>
@@ -278,7 +319,7 @@ _build_zone_update_xml() {
 }
 
 # Arguments:
-#   zone
+# zone
 _autodns_zone_inquire() {
   request_data="$(_build_zone_inquire_xml "$1")"
   autodns_response="$(_autodns_api_call "$request_data")"
@@ -289,10 +330,10 @@ _autodns_zone_inquire() {
 }
 
 # Arguments:
-#   zone
-#   subdomain
-#   txtvalue
-#   system_ns
+# zone
+# subdomain
+# txtvalue
+# system_ns
 _autodns_zone_update() {
   request_data="$(_build_zone_update_xml "$1" "$2" "$3" "$4")"
   autodns_response="$(_autodns_api_call "$request_data")"
@@ -303,10 +344,10 @@ _autodns_zone_update() {
 }
 
 # Arguments:
-#   zone
-#   subdomain
-#   txtvalue
-#   system_ns
+# zone
+# subdomain
+# txtvalue
+# system_ns
 _autodns_zone_cleanup() {
   request_data="$(_build_zone_update_xml "$1" "$2" "$3" "$4")"
   # replace 'rr_add>' with 'rr_rem>' in request_data
@@ -319,14 +360,22 @@ _autodns_zone_cleanup() {
 }
 
 # Arguments:
-#   request_data
+# request_data
 _autodns_api_call() {
   request_data="$1"
 
   _debug request_data "$request_data"
 
-  autodns_response="$(_post "$request_data" "$SCHLUNDTECH_API")"
+  # Keep a header another hook may have set, and put it back afterwards.
+  _schlundtech_saved_h1="${_H1:-}"
+  if [ -n "$SCHLUNDTECH_API_KEY" ]; then
+    export _H1="X-Domainrobot-Api-Key: $SCHLUNDTECH_API_KEY"
+  fi
+
+  autodns_response="$(_post "$request_data" "$SCHLUNDTECH_API" "" "POST" "text/xml")"
   ret="$?"
+
+  _H1="$_schlundtech_saved_h1"
 
   _debug autodns_response "$autodns_response"
 
