@@ -177,19 +177,19 @@ _get_autodns_zone() {
 }
 
 _build_request_auth_xml() {
-  _auth_user="$(printf "%s" "$SCHLUNDTECH_USER" | _schlundtech_xml_encode)"
-  _auth_password="$(printf "%s" "$SCHLUNDTECH_PASSWORD" | _schlundtech_xml_encode)"
-  _auth_token=""
+  _schlundtech_auth_user="$(printf "%s\n" "$SCHLUNDTECH_USER" | _schlundtech_xml_encode)"
+  _schlundtech_auth_pass="$(printf "%s\n" "$SCHLUNDTECH_PASSWORD" | _schlundtech_xml_encode)"
+  _schlundtech_token_xml=""
   # A TOTP code is only valid for 30 seconds, so mint a fresh one per request.
   if _schlundtech_gen_token && [ -n "$_schlundtech_token" ]; then
-    _auth_token="
+    _schlundtech_token_xml="
     <token>$_schlundtech_token</token>"
   fi
   printf "<auth>
     <user>%s</user>
     <password>%s</password>
     <context>10</context>%s
-  </auth>" "$_auth_user" "$_auth_password" "$_auth_token"
+  </auth>" "$_schlundtech_auth_user" "$_schlundtech_auth_pass" "$_schlundtech_token_xml"
 }
 
 # Arguments:
