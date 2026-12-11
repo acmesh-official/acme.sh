@@ -1,0 +1,66 @@
+name: DigiCert Sandbox
+
+on:
+  push:
+    branches:
+      - '*'
+    paths:
+      - 'acme.sh'
+      - '.github/workflows/DigiCertSandbox.yml'
+  pull_request:
+    branches:
+      - dev
+    paths:
+      - 'acme.sh'
+      - '.github/workflows/DigiCertSandbox.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  acmetest:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      TEST_LOCAL: 1
+      TEST_ACME_Server: https://acme.mtc.digicert.dev/directory
+      TEST_DIGICERT_SANDBOX: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cron socat wget
+      - name: Clone acmetest
+        run: |
+          git clone --depth=1 https://github.com/acmesh-official/acmetest.git "$RUNNER_TEMP/acmetest"
+          if ! grep -q '^le_test_digicert_sandbox_mldsa()' "$RUNNER_TEMP/acmetest/letest.sh"; then
+            echo "::error::The upstream acmetest checkout is missing le_test_digicert_sandbox_mldsa."
+            exit 1
+          fi
+          cp -R "$GITHUB_WORKSPACE" "$RUNNER_TEMP/acmetest/acme.sh"
+      - uses: anyvm-org/cf-tunnel@v0
+        id: tunnel
+        with:
+          protocol: http
+          port: 80
+      - name: Run all acmetest cases
+        env:
+          TestingDomain: ${{ steps.tunnel.outputs.server }}
+        run: |
+          test -n "$TestingDomain"
+          cd "$RUNNER_TEMP/acmetest"
+          sudo --preserve-env=TEST_LOCAL,TEST_ACME_Server,TEST_DIGICERT_SANDBOX,TestingDomain,CI,GITHUB_REF ./letest.sh
+          for variant in 44 65 87; do
+            if ! grep -qx "Verified DigiCert sandbox certificate for ML-DSA-$variant" le_test_digicert_sandbox_mldsa.log; then
+              echo "::error::DigiCert sandbox issuance was not verified for ML-DSA-$variant."
+              exit 1
+            fi
+          done

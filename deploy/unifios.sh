@@ -220,14 +220,16 @@ unifios_deploy() {
   # column and makes both unreadable), so keep the suffix short instead --
   # Unix epoch seconds are still unique enough for this purpose.
   #
-  # This name includes the key type (rsa or ecdsa), to keep an RSA
-  # deploy and an ECC deploy of the same domain from sharing this
+  # This name includes the key type (rsa, ecdsa or mldsa), to keep the
+  # RSA, ECC and ML-DSA deploys of the same domain from sharing this
   # prefix. Without the key type, the cleanup step for each deploy
   # removes the entry that the other deploy creates. `deploy/haproxy.sh`
   # and `deploy/lighttpd.sh` use the same `_isEccKey` check, for the same
   # reason.
   # shellcheck disable=SC2154 # Le_Keylength is set by acme.sh core, not this hook
-  if _isEccKey "${Le_Keylength}"; then
+  if _isMldsaKey "${Le_Keylength}"; then
+    _uos_keytype="mldsa"
+  elif _isEccKey "${Le_Keylength}"; then
     _uos_keytype="ecdsa"
   else
     _uos_keytype="rsa"

@@ -122,7 +122,10 @@ lighttpd_deploy() {
   if [ "${Le_Deploy_lighttpd_bundle}" = "yes" ]; then
     _info "Bundle creation requested"
     # shellcheck disable=SC2154 # Le_Keylength is set by acme.sh core, not this hook
-    if _isEccKey "${Le_Keylength}"; then
+    if _isMldsaKey "${Le_Keylength}"; then
+      _err "Bundle mode supports only RSA and ECC keys, not ${Le_Keylength}."
+      return 1
+    elif _isEccKey "${Le_Keylength}"; then
       _info "ECC key type detected"
       _suffix=".ecdsa"
     else

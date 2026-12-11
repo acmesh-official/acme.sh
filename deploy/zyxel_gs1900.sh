@@ -132,7 +132,10 @@ _zyxel_gs1900_deployment_precheck() {
     Le_Keylength=""
   fi
 
-  if _isEccKey "$Le_Keylength"; then
+  if _isMldsaKey "$Le_Keylength"; then
+    _info "Warning: Zyxel GS1900 switches are not currently known to work with ML-DSA keys!"
+    _info "You can continue, but your switch may reject your key."
+  elif _isEccKey "$Le_Keylength"; then
     _info "Warning: Zyxel GS1900 switches are not currently known to work with ECC keys!"
     _info "You can continue, but your switch may reject your key."
   elif [ -n "$Le_Keylength" ] && [ "$Le_Keylength" -gt "2048" ]; then
