@@ -8322,6 +8322,13 @@ revoke() {
 
   _initAPI
 
+  #A CA without revokeCert in its directory (e.g. the DigiCert MTC sandbox)
+  #would otherwise get 20 retried POSTs to an empty URL.
+  if [ -z "$ACME_REVOKE_CERT" ]; then
+    _err "The CA does not support revocation: no revokeCert in $ACME_DIRECTORY"
+    return 1
+  fi
+
   data="{\"certificate\": \"$cert\",\"reason\":$_reason}"
 
   uri="${ACME_REVOKE_CERT}"
