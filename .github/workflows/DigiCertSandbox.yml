@@ -32,6 +32,8 @@ jobs:
       TEST_DIGICERT_SANDBOX: 1
       # the sandbox directory has no revokeCert
       NO_REVOKE: 1
+      # its certificates have no issuer CN to check
+      TEST_CA: none
     steps:
       - uses: actions/checkout@v7
         with:
@@ -59,7 +61,7 @@ jobs:
         run: |
           test -n "$TestingDomain"
           cd "$RUNNER_TEMP/acmetest"
-          sudo --preserve-env=TEST_LOCAL,TEST_ACME_Server,TEST_DIGICERT_SANDBOX,NO_REVOKE,TestingDomain,CI,GITHUB_REF ./letest.sh
+          sudo --preserve-env=TEST_LOCAL,TEST_ACME_Server,TEST_DIGICERT_SANDBOX,NO_REVOKE,TEST_CA,TestingDomain,CI,GITHUB_REF ./letest.sh
           for variant in 44 65 87; do
             if ! grep -qx "Verified DigiCert sandbox certificate for ML-DSA-$variant" le_test_digicert_sandbox_mldsa.log; then
               echo "::error::DigiCert sandbox issuance was not verified for ML-DSA-$variant."
