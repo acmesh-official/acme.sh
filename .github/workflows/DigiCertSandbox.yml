@@ -25,7 +25,9 @@ concurrency:
 jobs:
   acmetest:
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # the sandbox answers each finalize with Retry-After ~110s, so every
+    # issuance takes about 2 minutes: 60 minutes covered only 39 of 97 cases
+    timeout-minutes: 240
     env:
       TEST_LOCAL: 1
       TEST_ACME_Server: https://acme.mtc.digicert.dev/directory
