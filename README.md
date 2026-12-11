@@ -62,6 +62,7 @@
 
 - 🐚 An ACME protocol client written **purely in Shell** (Unix shell) language
 - 📜 Full ACME protocol implementation
+- 🛡️ **Post-quantum ready**: **ML-DSA** domain and account keys (`--keylength mldsa-44 | mldsa-65 | mldsa-87`)
 - 🔑 Support **RSA**, **ECDSA**, and **ML-DSA** certificate keys
 - 🌐 Support **SAN** and **wildcard** certificates
 - ⚡ Simple, powerful and very easy to use — only **3 minutes** to learn!
@@ -495,6 +496,8 @@ acme.sh --issue -d example.com --dns-persist
 ---
 
 ### 1️⃣1️⃣ Choose a Certificate Key Type
+
+> 🛡️ **Post-quantum certificates:** acme.sh supports the post-quantum signature algorithm **ML-DSA** (`mldsa-44`, `mldsa-65`, `mldsa-87`) for domain and account keys. It needs OpenSSL 3.5 or later and a CA that accepts ML-DSA keys. See [ML-DSA certificate with DigiCert Labs MTC sandbox](#ml-dsa-certificate-with-digicert-labs-mtc-sandbox).
 
 Use `--keylength` to choose the domain key type.
 
