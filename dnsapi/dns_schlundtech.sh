@@ -137,7 +137,7 @@ _schlundtech_xml_encode() {
 # Decodes a base32 secret (RFC 4648 alphabet) into hex, for _hmac.
 _schlundtech_b32_decode() {
   _b32_chars="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
-  _b32="$(printf "%s" "$1" | tr "[:lower:]" "[:upper:]" | tr -d " =\r\n\t")"
+  _b32="$(printf "%s" "$1" | _upper_case | tr -d " =\r\n\t")"
   _b32_acc=0
   _b32_bits=0
   _b32_hex=""
@@ -273,6 +273,7 @@ _build_request_auth_xml() {
 # Arguments:
 # zone
 _build_zone_inquire_xml() {
+  _schlundtech_auth_xml="$(_build_request_auth_xml)" || return 1
   printf "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
   <request>
     %s
@@ -288,7 +289,7 @@ _build_zone_inquire_xml() {
         <value>%s</value>
       </where>
     </task>
-  </request>" "$(_build_request_auth_xml)" "$1"
+  </request>" "$_schlundtech_auth_xml" "$1"
 }
 
 # Arguments:
@@ -297,6 +298,7 @@ _build_zone_inquire_xml() {
 # txtvalue
 # system_ns
 _build_zone_update_xml() {
+  _schlundtech_auth_xml="$(_build_request_auth_xml)" || return 1
   printf "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
   <request>
     %s
@@ -315,13 +317,13 @@ _build_zone_update_xml() {
         <system_ns>%s</system_ns>
       </zone>
     </task>
-  </request>" "$(_build_request_auth_xml)" "$2" "$3" "$1" "$4"
+  </request>" "$_schlundtech_auth_xml" "$2" "$3" "$1" "$4"
 }
 
 # Arguments:
 # zone
 _autodns_zone_inquire() {
-  request_data="$(_build_zone_inquire_xml "$1")"
+  request_data="$(_build_zone_inquire_xml "$1")" || return 1
   autodns_response="$(_autodns_api_call "$request_data")"
   ret="$?"
 
@@ -335,7 +337,7 @@ _autodns_zone_inquire() {
 # txtvalue
 # system_ns
 _autodns_zone_update() {
-  request_data="$(_build_zone_update_xml "$1" "$2" "$3" "$4")"
+  request_data="$(_build_zone_update_xml "$1" "$2" "$3" "$4")" || return 1
   autodns_response="$(_autodns_api_call "$request_data")"
   ret="$?"
 
@@ -349,7 +351,7 @@ _autodns_zone_update() {
 # txtvalue
 # system_ns
 _autodns_zone_cleanup() {
-  request_data="$(_build_zone_update_xml "$1" "$2" "$3" "$4")"
+  request_data="$(_build_zone_update_xml "$1" "$2" "$3" "$4")" || return 1
   # replace 'rr_add>' with 'rr_rem>' in request_data
   request_data="$(printf -- "%s" "$request_data" | sed 's/rr_add>/rr_rem>/g')"
   autodns_response="$(_autodns_api_call "$request_data")"
@@ -364,7 +366,7 @@ _autodns_zone_cleanup() {
 _autodns_api_call() {
   request_data="$1"
 
-  _debug request_data "$request_data"
+  _secure_debug request_data "$request_data"
 
   # Keep a header another hook may have set, and put it back afterwards.
   _schlundtech_saved_h1="${_H1:-}"
