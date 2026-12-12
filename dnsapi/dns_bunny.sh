@@ -33,15 +33,6 @@ dns_bunny_add() {
   _debug fulldomain "$fulldomain"
   _debug txtvalue "$txtvalue"
 
-  ## save the env vars (key and domain split location) for later automated use
-  if [ -n "$BUNNY_ZONE_ID" ]; then
-    _savedomainconf BUNNY_API_KEY "$BUNNY_API_KEY"
-    _savedomainconf BUNNY_ZONE_ID "$BUNNY_ZONE_ID"
-  else
-    _saveaccountconf_mutable BUNNY_API_KEY "$BUNNY_API_KEY"
-    _clearaccountconf_mutable BUNNY_ZONE_ID
-  fi
-
   ## split the domain for Bunny API
   if ! _get_base_domain "$fulldomain"; then
     _err "domain not found in your account for addition"
@@ -71,6 +62,17 @@ dns_bunny_add() {
     return 1
   fi
   _debug2 response "$response"
+
+  ## save the env vars (key and domain split location) for later automated use
+  if [ -n "$BUNNY_ZONE_ID" ]; then
+    _savedomainconf BUNNY_API_KEY "$BUNNY_API_KEY"
+    _savedomainconf BUNNY_ZONE_ID "$BUNNY_ZONE_ID"
+  else
+    _saveaccountconf_mutable BUNNY_API_KEY "$BUNNY_API_KEY"
+    _clearaccountconf_mutable BUNNY_ZONE_ID
+    _cleardomainconf BUNNY_API_KEY
+    _cleardomainconf BUNNY_ZONE_ID
+  fi
 
   ## finished correctly
   return 0
@@ -187,7 +189,7 @@ _get_base_domain() {
   ## Set the headers
   export _H1="Accept: application/json"
   export _H2="AccessKey: $BUNNY_API_KEY"
-  _debug BUNNY_API_KEY "$BUNNY_API_KEY"
+  _secure_debug BUNNY_API_KEY "$BUNNY_API_KEY"
   if [ -n "$BUNNY_ZONE_ID" ]; then
     case "$BUNNY_ZONE_ID" in
     *[!0-9]*)
@@ -195,13 +197,13 @@ _get_base_domain() {
       return 1
       ;;
     esac
-    zone="$(_get "https://api.bunny.net/dnszone/$BUNNY_ZONE_ID")"
+    _bunny_zone="$(_get "https://api.bunny.net/dnszone/$BUNNY_ZONE_ID")"
     if [ "$?" != "0" ]; then
-      _err "error in zone response: $zone"
+      _err "error in zone response: $_bunny_zone"
       return 1
     fi
-    _debug2 zone "$zone"
-    _domain="$(echo "$zone" | _egrep_o "\"Domain\"\s*:\s*\"[^\"]*\"" | _head_n 1 | cut -d '"' -f 4 | _lower_case)"
+    _debug2 _bunny_zone "$_bunny_zone"
+    _domain="$(echo "$_bunny_zone" | _egrep_o "\"Domain\"\s*:\s*\"[^\"]*\"" | _head_n 1 | cut -d '"' -f 4 | _lower_case)"
     if [ -z "$_domain" ]; then
       _err "No domain found for BUNNY_ZONE_ID $BUNNY_ZONE_ID."
       return 1
