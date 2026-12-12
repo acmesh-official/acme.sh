@@ -62,7 +62,7 @@ EOF
 }
 
 # Complete the domains that already have a cert: every directory in the
-# config home that contains a "<domain>.conf" file ("_ecc" suffix stripped).
+# config home that contains a "<domain>.conf" file.
 _acme_sh_domains() {
   local _dir _name _domains=""
   [ -n "${ZSH_VERSION:-}" ] && setopt localoptions nonomatch 2>/dev/null
@@ -70,7 +70,9 @@ _acme_sh_domains() {
     [ -d "$_dir" ] || continue
     _name="${_dir%/}"
     _name="${_name##*/}"
-    _name="${_name%_ecc}"
+    case "$_name" in
+    *_ecc | *_mldsa) _name="${_name%_*}" ;;
+    esac
     if [ -f "${_dir}${_name}.conf" ]; then
       case " $_domains " in
       *" $_name "*) ;;
@@ -176,7 +178,7 @@ _acme_sh_completion() {
     return 0
     ;;
   -k | --keylength | -ak | --accountkeylength)
-    _acme_sh_add_matches "2048 3072 4096 8192 ec-256 ec-384 ec-521"
+    _acme_sh_add_matches "2048 3072 4096 8192 ec-256 ec-384 ec-521 mldsa-44 mldsa-65 mldsa-87"
     return 0
     ;;
   --debug)
@@ -302,6 +304,7 @@ _acme_sh_completion() {
     --local-address
     --log
     --log-level
+    --mldsa
     --nginx
     --no-color
     --no-cron

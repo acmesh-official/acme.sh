@@ -62,7 +62,8 @@
 
 - 🐚 An ACME protocol client written **purely in Shell** (Unix shell) language
 - 📜 Full ACME protocol implementation
-- 🔑 Support **ECDSA** certificates
+- 🛡️ **Post-quantum ready**: **ML-DSA** domain and account keys (`--keylength mldsa-44 | mldsa-65 | mldsa-87`)
+- 🔑 Support **RSA**, **ECDSA**, and **ML-DSA** certificate keys
 - 🌐 Support **SAN** and **wildcard** certificates
 - ⚡ Simple, powerful and very easy to use — only **3 minutes** to learn!
 - 🔧 Compatible with **Bash**, **dash** and **sh**
@@ -494,13 +495,13 @@ acme.sh --issue -d example.com --dns-persist
 
 ---
 
-### 1️⃣1️⃣ Issue Certificates of Different Key Types (ECC or RSA)
+### 1️⃣1️⃣ Choose a Certificate Key Type
 
-Just set the `keylength` to a valid, supported value.
+> 🛡️ **Post-quantum certificates:** acme.sh supports the post-quantum signature algorithm **ML-DSA** (`mldsa-44`, `mldsa-65`, `mldsa-87`) for domain and account keys. It needs OpenSSL 3.5 or later and a CA that accepts ML-DSA keys. See [ML-DSA certificate with DigiCert Labs MTC sandbox](#ml-dsa-certificate-with-digicert-labs-mtc-sandbox).
 
-**Valid values for the `keylength` parameter:**
+Use `--keylength` to choose the domain key type.
 
-| Key Length | Description |
+| `--keylength` | Description |
 |------------|-------------|
 | ~`ec-256`~ | prime256v1, "ECDSA P-256" ⚠️ No longer recommended, needs `--force`. Renewal moves an `ec-256` cert to a new `ec-384` key, unless it was issued with `--force` or signed from your own CSR |
 | `ec-384` | secp384r1, "ECDSA P-384" ⭐ **Default** |
@@ -508,6 +509,9 @@ Just set the `keylength` to a valid, supported value.
 | `2048` | RSA 2048-bit |
 | `3072` | RSA 3072-bit |
 | `4096` | RSA 4096-bit |
+| `mldsa-44` | ML-DSA-44 |
+| `mldsa-65` | ML-DSA-65 |
+| `mldsa-87` | ML-DSA-87 |
 
 **Examples:**
 
@@ -522,6 +526,26 @@ acme.sh --issue -w /home/wwwroot/example.com -d example.com --keylength ec-384
 ```bash
 acme.sh --issue -w /home/wwwroot/example.com -d example.com -d www.example.com --keylength 4096
 ```
+
+#### ML-DSA certificate with DigiCert Labs MTC sandbox
+
+ML-DSA requires OpenSSL 3.5 or later with ML-DSA support and a CA that accepts ML-DSA domain keys. Use a test domain with a publicly reachable HTTP webroot for HTTP-01 validation.
+
+```bash
+acme.sh --issue --server https://acme.mtc.digicert.dev/directory \
+  --config-home "$HOME/.acme-digicert-sandbox" \
+  --cert-home "$HOME/.acme-digicert-sandbox/certs" \
+  -d pq.example.com -w /home/wwwroot/pq.example.com \
+  --accountkeylength ec-384 --keylength mldsa-44
+```
+
+The sandbox example uses an ECDSA P-384 account key. The [DigiCert Sandbox workflow](.github/workflows/DigiCertSandbox.yml) checks issuance for all three ML-DSA domain key types. Use the same `--config-home` and `--cert-home` values when managing the sandbox certificate.
+
+acme.sh stores ML-DSA domain files in a separate `<domain>_mldsa` directory under the certificate home. Use `--mldsa` to select the stored certificate for commands such as `--info`, `--install-cert`, and `--remove`. Without a selector, acme.sh uses the ML-DSA certificate only when the domain has no RSA or ECC certificate.
+
+The DigiCert MTC sandbox rejects any CSR that carries an extended key usage extension, so acme.sh leaves it out for that server unless `--extended-key-usage` is given; the sandbox then issues a serverAuth certificate.
+
+When creating an account, use `--accountkeylength` to select the account key independently. Its default is `ec-384`. The three ML-DSA values also work with ACME servers that accept ML-DSA account keys.
 
 ---
 
@@ -547,10 +571,16 @@ However, you can force a renewal:
 acme.sh --renew -d example.com --force
 ```
 
-**For ECC cert:**
+**For ECC certificates:**
 
 ```sh
 acme.sh --renew -d example.com --force --ecc
+```
+
+**For ML-DSA certificates:**
+
+```sh
+acme.sh --renew -d example.com --force --mldsa
 ```
 
 #### 📡 ACME Renewal Information (ARI) — RFC 9773
@@ -594,8 +624,10 @@ acme.sh --renew -d example.com --debug 2 2>&1 | grep -i 'ARI suggestedWindow'
 To stop renewal of a cert, you can execute the following to remove the cert from the renewal list:
 
 ```sh
-acme.sh --remove -d example.com [--ecc]
+acme.sh --remove -d example.com
 ```
+
+Add `--ecc` for an ECC certificate or `--mldsa` for an ML-DSA certificate.
 
 The cert/key file is not removed from the disk.
 
