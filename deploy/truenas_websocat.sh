@@ -26,13 +26,22 @@
 #
 # Optional:
 #   export DEPLOY_TRUENAS_HOSTNAME="<TRUENAS_HOSTNAME_OR_IP>"  (required on first run)
-#   export DEPLOY_TRUENAS_PROTOCOL="ws"   # ws or wss      (default: ws)
-#   export DEPLOY_TRUENAS_PORT="80"       # 80, 443, 8443  (default: 80)
-#     NOTE: defaults are intentionally "ws"/80, not "wss"/443: a freshly
-#     installed TrueNAS serves its Web UI over plain HTTP on port 80 out
-#     of the box, and port 443 is not listening until HTTPS is configured.
-#     Port 80 stays reachable even after HTTPS is enabled, so this keeps
-#     the hook working on first run without extra setup.
+#   export DEPLOY_TRUENAS_PROTOCOL="wss"  # wss only       (default: wss)
+#   export DEPLOY_TRUENAS_PORT="443"      # 443, 8443      (default: 443)
+#     NOTE: only "wss" is supported. The connection carries the API key
+#     (full administrative access to TrueNAS) and the private key of the
+#     certificate, so it has to be encrypted. TrueNAS serves its Web UI
+#     over HTTPS out of the box (self-signed "truenas_default" certificate),
+#     and TrueNAS 25.04+ revokes an API key that is sent over an
+#     unencrypted connection. Unencrypted "ws" is therefore refused.
+#   export DEPLOY_TRUENAS_INSECURE="no"   # yes or no  (default: no)
+#     The certificate presented by TrueNAS is verified by default (system
+#     trust store, hostname must match). Set to "yes" to skip verification,
+#     e.g. for the very first deployment while TrueNAS still presents its
+#     self-signed certificate. The connection is then encrypted but NOT
+#     authenticated. This setting is never saved: it only applies to runs
+#     where it is set explicitly. Alternatively, upload the first
+#     certificate manually in the TrueNAS Web UI.
 #   export DEPLOY_TRUENAS_UPDATE_FTP="no"   # yes or no  (default: no) also updates the FTP certificate
 #   export DEPLOY_TRUENAS_UPDATE_APPS="no"  # yes or no  (default: no) also updates the certificate for any
 #     iX app exposing a "certificate_id" option.
@@ -118,17 +127,29 @@ truenas_websocat_deploy() {
     DEPLOY_TRUENAS_HOSTNAME="localhost"
   fi
 
-  # Check protocol, default to ws if not set: a freshly installed TrueNAS serves its Web UI over plain HTTP, so wss/443 is not available out of the box.
-  # Use DEPLOY_TRUENAS_PROTOCOL="wss" once HTTPS is configured, since the payload otherwise carries the API key and private key in plain text.
+  # Check protocol, default to wss if not set. Only wss is supported: the payload carries the API key and the private key,
+  # and TrueNAS 25.04+ revokes an API key sent over an unencrypted connection.
   if [ -z "$DEPLOY_TRUENAS_PROTOCOL" ]; then
-    _info "TrueNAS protocol not set. Using 'ws'."
-    DEPLOY_TRUENAS_PROTOCOL="ws"
+    _info "TrueNAS protocol not set. Using 'wss'."
+    DEPLOY_TRUENAS_PROTOCOL="wss"
   fi
+  case "$DEPLOY_TRUENAS_PROTOCOL" in
+  wss) ;;
+  ws)
+    _err "DEPLOY_TRUENAS_PROTOCOL='ws' is no longer supported: it would send the API key and the private key unencrypted."
+    _err "Use DEPLOY_TRUENAS_PROTOCOL='wss' and the HTTPS port of TrueNAS (default 443)."
+    return 8
+    ;;
+  *)
+    _err "Invalid TrueNAS protocol '$DEPLOY_TRUENAS_PROTOCOL'. DEPLOY_TRUENAS_PROTOCOL must be 'wss'."
+    return 8
+    ;;
+  esac
 
-  # Check port, default to 80 if not set (see protocol comment above)
+  # Check port, default to 443 if not set
   if [ -z "$DEPLOY_TRUENAS_PORT" ]; then
-    _info "TrueNAS port not set. Using '80'."
-    DEPLOY_TRUENAS_PORT="80"
+    _info "TrueNAS port not set. Using '443'."
+    DEPLOY_TRUENAS_PORT="443"
   fi
   case "$DEPLOY_TRUENAS_PORT" in
   '' | *[!0-9]*)
@@ -138,6 +159,13 @@ truenas_websocat_deploy() {
   esac
 
   _truenas_websocat_uri="$DEPLOY_TRUENAS_PROTOCOL://$DEPLOY_TRUENAS_HOSTNAME:$DEPLOY_TRUENAS_PORT/api/current"
+
+  # TLS verification is on by default. DEPLOY_TRUENAS_INSECURE is read from the environment only and is deliberately not saved.
+  _websocat_tls_opt=""
+  if [ "$DEPLOY_TRUENAS_INSECURE" = "yes" ]; then
+    _info "WARNING: DEPLOY_TRUENAS_INSECURE=yes, the TrueNAS certificate is NOT verified for this run."
+    _websocat_tls_opt="-k"
+  fi
 
   # Check FTP update, default to no if not set
   if [ -z "$DEPLOY_TRUENAS_UPDATE_FTP" ]; then
@@ -177,7 +205,7 @@ truenas_websocat_deploy() {
     return 3
   }
 
-  "$_websocat_bin" -n -k "$_truenas_websocat_uri" <"$_websocat_fifo_in" >"$_websocat_fifo_out" 2>"${_websocat_tmpdir}/err.log" &
+  "$_websocat_bin" -n ${_websocat_tls_opt:+"$_websocat_tls_opt"} "$_truenas_websocat_uri" <"$_websocat_fifo_in" >"$_websocat_fifo_out" 2>"${_websocat_tmpdir}/err.log" &
   _websocat_pid=$!
 
   # Opening "in" for read+write avoids a deadlock if websocat hasn't opened the fifo for reading yet at the time we write to it.
@@ -188,6 +216,7 @@ truenas_websocat_deploy() {
   if ! kill -0 "$_websocat_pid" 2>/dev/null; then
     _err "websocat exited prematurely."
     _err "$(cat "${_websocat_tmpdir}/err.log" 2>/dev/null)"
+    _err "If TrueNAS still presents a self-signed certificate, see DEPLOY_TRUENAS_INSECURE."
     exec 3>&- 4<&-
     rm -rf "$_websocat_tmpdir"
     return 3
@@ -279,6 +308,8 @@ truenas_websocat_deploy() {
 
   _info "Testing connection to TrueNAS WebSocket at $_truenas_websocat_uri..."
   _ping_resp=$(_truenas_websocat_rpc_call "core.ping" "[]") || {
+    _err "$(cat "${_websocat_tmpdir}/err.log" 2>/dev/null)"
+    _err "Connection failed. If TrueNAS still presents a self-signed certificate, see DEPLOY_TRUENAS_INSECURE."
     _truenas_websocat_cleanup
     return 7
   }
