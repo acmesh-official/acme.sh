@@ -23,9 +23,12 @@
 #
 # Required:
 #   export DEPLOY_TRUENAS_APIKEY="<API_KEY_GENERATED_IN_THE_WEB_UI>"
+#   export DEPLOY_TRUENAS_HOSTNAME="<TRUENAS_HOSTNAME>"
+#     Must be a name covered by the certificate being deployed (e.g.
+#     "nas.example.com"), otherwise renewals fail certificate verification
+#     once the new certificate is in place. There is no default.
 #
 # Optional:
-#   export DEPLOY_TRUENAS_HOSTNAME="<TRUENAS_HOSTNAME_OR_IP>"  (required on first run)
 #   export DEPLOY_TRUENAS_PROTOCOL="wss"  # wss only       (default: wss)
 #   export DEPLOY_TRUENAS_PORT="443"      # 443, 8443      (default: 443)
 #     NOTE: only "wss" is supported. The connection carries the API key
@@ -121,10 +124,10 @@ truenas_websocat_deploy() {
     _err "TrueNAS API key not found, please set the DEPLOY_TRUENAS_APIKEY environment variable."
     return 1
   fi
-  # Check Hostname, default to localhost if not set
+  # Check Hostname. No default: the name is checked against the TrueNAS certificate, so it has to be a name the deployed certificate covers.
   if [ -z "$DEPLOY_TRUENAS_HOSTNAME" ]; then
-    _info "TrueNAS hostname not set. Using 'localhost'."
-    DEPLOY_TRUENAS_HOSTNAME="localhost"
+    _err "TrueNAS hostname not found, please set the DEPLOY_TRUENAS_HOSTNAME environment variable to a name covered by the certificate (e.g. nas.example.com)."
+    return 8
   fi
 
   # Check protocol, default to wss if not set. Only wss is supported: the payload carries the API key and the private key,
