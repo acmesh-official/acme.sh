@@ -56,6 +56,9 @@ jobs:
            NO_REVOKE: 1
            TEST_IPCERT: 1
            TestingDomain: "172.17.0.1"
+           # some runners listen on 127.0.0.2:443 (outbound-proxy), which
+           # blocks a wildcard bind of 443: serve tls-alpn-01 on another port
+           Le_TLSPort: 5001
 
     runs-on: ubuntu-latest
     env:
@@ -68,6 +71,7 @@ jobs:
       TEST_PREFERRED_CHAIN: ${{ matrix.TEST_PREFERRED_CHAIN }}
       NO_REVOKE: ${{ matrix.NO_REVOKE }}
       TEST_IPCERT: ${{ matrix.TEST_IPCERT }}
+      Le_TLSPort: ${{ matrix.Le_TLSPort }}
       ACME_USE_WGET: ${{ matrix.ACME_USE_WGET }}
     steps:
     - uses: actions/checkout@v7
@@ -76,6 +80,12 @@ jobs:
     - name: Start StepCA
       if: ${{ matrix.TEST_ACME_Server=='https://localhost:9000/acme/acme/directory' }}
       run: |
+           # step-ca checks tls-alpn-01 on 443 unless told otherwise
+           # (--acme-tls-port needs --insecure)
+           STEPCA_ARGS=""
+           if [ "$Le_TLSPort" ]; then
+             STEPCA_ARGS="--insecure --acme-tls-port $Le_TLSPort"
+           fi
            docker run --rm -d \
             -p 9000:9000 \
             -e "DOCKER_STEPCA_INIT_NAME=Smallstep" \
@@ -83,7 +93,8 @@ jobs:
             -e "DOCKER_STEPCA_INIT_REMOTE_MANAGEMENT=true" \
             -e "DOCKER_STEPCA_INIT_PASSWORD=test" \
             --name stepca \
-            smallstep/step-ca:0.23.1
+            smallstep/step-ca:0.23.1 \
+            /bin/sh -c "exec /usr/local/bin/step-ca $STEPCA_ARGS --password-file \$PWDPATH \$CONFIGPATH"
 
             sleep 5
             docker exec  stepca bash -c "echo test >test" \
@@ -113,6 +124,6 @@ jobs:
             echo "CA_EMAIL=$CA_EMAIL"
           fi
           cd ../acmetest \
-          && sudo --preserve-env=TEST_LOCAL,TEST_ACME_Server,CA_ECDSA,CA,CA_EMAIL,NO_ECC_384,TEST_PREFERRED_CHAIN,NO_REVOKE,TEST_IPCERT,TestingDomain,ACME_USE_WGET,CI,GITHUB_REF ./letest.sh
+          && sudo --preserve-env=TEST_LOCAL,TEST_ACME_Server,CA_ECDSA,CA,CA_EMAIL,NO_ECC_384,TEST_PREFERRED_CHAIN,NO_REVOKE,TEST_IPCERT,Le_TLSPort,TestingDomain,ACME_USE_WGET,CI,GITHUB_REF ./letest.sh
 
 
