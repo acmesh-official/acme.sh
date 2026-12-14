@@ -2259,11 +2259,25 @@ _calc_validto_renew_time() {
   fi
 }
 
+#Usage: _rand_below max [now]
+#Pick an offset below max, falling back to the old time-based offset.
+_rand_below() {
+  _rb_rand="$("${ACME_OPENSSL_BIN:-openssl}" rand -hex 4 2>/dev/null)" || _rb_rand=""
+  case "$_rb_rand" in
+  *[!0-9a-fA-F]*) _rb_rand="" ;;
+  esac
+  if [ "${#_rb_rand}" -eq 8 ]; then
+    _math "(0x$_rb_rand & 0x7FFFFFFF)" % "$1"
+  else
+    _debug "openssl rand unavailable, falling back to time-based offset"
+    _math "${2:-$(_time)}" % "$1"
+  fi
+}
+
 #Usage: _calc_ari_renew_time aristarttime ariendtime now currenttime pinned
 #Prints the renew time to take from the CA's ARI suggestedWindow, or nothing
-#when the window must be ignored. The point inside the window is derived from
-#the current time rather than its start, so renewals spread out across the
-#network instead of all firing at the same instant.
+#when the window must be ignored. Pick a random point so certificates
+#issued together can renew at different times.
 #A schedule the user pinned with --days or --valid-to only yields to a window
 #that is EARLIER than what the user asked for: the CA can still pull an urgent
 #renewal forward, but it can never push a pinned renewal back.
@@ -2277,7 +2291,7 @@ _calc_ari_renew_time() {
     return 0
   fi
   _cart_window=$(_math "$_cart_end" - "$_cart_start")
-  _cart_offset=$(_math "$_cart_now" % "$_cart_window")
+  _cart_offset=$(_rand_below "$_cart_window" "$_cart_now")
   _cart_next=$(_math "$_cart_start" + "$_cart_offset")
   if [ "$_cart_pinned" ] && [ "$_cart_current" ] && [ "$_cart_next" -ge "$_cart_current" ]; then
     return 0
@@ -4821,6 +4835,23 @@ _getAccountEmail() {
   _readaccountconf "ACCOUNT_EMAIL"
 }
 
+#Reads a ZeroSSL EAB response on stdin. Prints the error text of a refusal
+#{"success":false,"error":{"code":2905,"type":"...","info":"..."}}
+#and nothing when the response is not one.
+_zerossl_eab_err() {
+  _zee_resp="$(cat)"
+  if _contains "$_zee_resp" '"success": *false'; then
+    _zee_info="$(echo "$_zee_resp" | _egrep_o '"info": *"[^"]*"' | _head_n 1 | cut -d '"' -f 4)"
+    if [ -z "$_zee_info" ]; then
+      _zee_info="$(echo "$_zee_resp" | _egrep_o '"type": *"[^"]*"' | _head_n 1 | cut -d '"' -f 4)"
+    fi
+    if [ -z "$_zee_info" ]; then
+      _zee_info="$_zee_resp"
+    fi
+    printf "%s\n" "$_zee_info"
+  fi
+}
+
 #keylength
 _regAccount() {
   _initpath
@@ -4876,6 +4907,11 @@ _regAccount() {
         return 1
       fi
       _secure_debug2 _eabresp "$_eabresp"
+      _eab_err="$(echo "$_eabresp" | _zerossl_eab_err)"
+      if [ "$_eab_err" ]; then
+        _err "ZeroSSL refused to create EAB credentials: $_eab_err"
+        return 1
+      fi
       _eab_kid="$(echo "$_eabresp" | tr ',}' '\n\n' | grep '"eab_kid"' | cut -d : -f 2 | tr -d '"')"
       _secure_debug2 _eab_kid "$_eab_kid"
       if [ -z "$_eab_kid" ]; then

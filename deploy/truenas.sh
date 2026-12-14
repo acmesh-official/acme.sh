@@ -118,8 +118,20 @@ truenas_deploy() {
   _debug3 _add_cert_result "$_add_cert_result"
 
   _info "Fetching list of installed certificates"
-  _cert_list=$(_get "$_api_url/system/general/ui_certificate_choices")
-  _cert_id=$(echo "$_cert_list" | grep "$_certname" | sed -n 's/.*"\([0-9]\{1,\}\)".*$/\1/p')
+  # TrueNAS imports the certificate in a background job, so it may not be
+  # listed yet right after the upload. Retry for up to 60 seconds.
+  _truenas_deadline=$(($(_time) + 60))
+  while :; do
+    _cert_list=$(_get "$_api_url/system/general/ui_certificate_choices")
+    _cert_id=$(echo "$_cert_list" | grep "$_certname" | sed -n 's/.*"\([0-9]\{1,\}\)".*$/\1/p')
+    [ -n "$_cert_id" ] && break
+    [ "$(_time)" -ge "$_truenas_deadline" ] && break
+    _sleep 2
+  done
+  if [ -z "$_cert_id" ]; then
+    _err "The new certificate $_certname did not appear on TrueNAS within 60 seconds."
+    return 1
+  fi
 
   _debug3 _cert_id "$_cert_id"
 
