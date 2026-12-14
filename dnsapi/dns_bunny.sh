@@ -5,6 +5,7 @@ Site: Bunny.net/dns/
 Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_bunny
 Options:
  BUNNY_API_KEY API Key
+ BUNNY_ZONE_ID Zone ID (optional, for zone-scoped API keys)
 Issues: github.com/acmesh-official/acme.sh/issues/4296
 Author: <nosilver4u@ewww.io>
 '
@@ -19,6 +20,7 @@ dns_bunny_add() {
   txtvalue=$2
 
   BUNNY_API_KEY="${BUNNY_API_KEY:-$(_readaccountconf_mutable BUNNY_API_KEY)}"
+  BUNNY_ZONE_ID="${BUNNY_ZONE_ID:-$(_readaccountconf_mutable BUNNY_ZONE_ID)}"
   # Check if API Key is set
   if [ -z "$BUNNY_API_KEY" ]; then
     BUNNY_API_KEY=""
@@ -30,9 +32,6 @@ dns_bunny_add() {
   _info "Using Bunny.net dns validation - add record"
   _debug fulldomain "$fulldomain"
   _debug txtvalue "$txtvalue"
-
-  ## save the env vars (key and domain split location) for later automated use
-  _saveaccountconf_mutable BUNNY_API_KEY "$BUNNY_API_KEY"
 
   ## split the domain for Bunny API
   if ! _get_base_domain "$fulldomain"; then
@@ -64,6 +63,17 @@ dns_bunny_add() {
   fi
   _debug2 response "$response"
 
+  ## save the env vars (key and domain split location) for later automated use
+  if [ -n "$BUNNY_ZONE_ID" ]; then
+    _savedomainconf BUNNY_API_KEY "$BUNNY_API_KEY"
+    _savedomainconf BUNNY_ZONE_ID "$BUNNY_ZONE_ID"
+  else
+    _saveaccountconf_mutable BUNNY_API_KEY "$BUNNY_API_KEY"
+    _clearaccountconf_mutable BUNNY_ZONE_ID
+    _cleardomainconf BUNNY_API_KEY
+    _cleardomainconf BUNNY_ZONE_ID
+  fi
+
   ## finished correctly
   return 0
 }
@@ -76,6 +86,7 @@ dns_bunny_rm() {
   txtvalue=$2
 
   BUNNY_API_KEY="${BUNNY_API_KEY:-$(_readaccountconf_mutable BUNNY_API_KEY)}"
+  BUNNY_ZONE_ID="${BUNNY_ZONE_ID:-$(_readaccountconf_mutable BUNNY_ZONE_ID)}"
   # Check if API Key Exists
   if [ -z "$BUNNY_API_KEY" ]; then
     BUNNY_API_KEY=""
@@ -178,7 +189,43 @@ _get_base_domain() {
   ## Set the headers
   export _H1="Accept: application/json"
   export _H2="AccessKey: $BUNNY_API_KEY"
-  _debug BUNNY_API_KEY "$BUNNY_API_KEY"
+  _secure_debug BUNNY_API_KEY "$BUNNY_API_KEY"
+  if [ -n "$BUNNY_ZONE_ID" ]; then
+    case "$BUNNY_ZONE_ID" in
+    *[!0-9]*)
+      _err "BUNNY_ZONE_ID must be a numeric zone ID."
+      return 1
+      ;;
+    esac
+    _bunny_zone="$(_get "https://api.bunny.net/dnszone/$BUNNY_ZONE_ID")"
+    if [ "$?" != "0" ]; then
+      _err "error in zone response: $_bunny_zone"
+      return 1
+    fi
+    _debug2 _bunny_zone "$_bunny_zone"
+    _domain="$(echo "$_bunny_zone" | _egrep_o "\"Domain\"\s*:\s*\"[^\"]*\"" | _head_n 1 | cut -d '"' -f 4 | _lower_case)"
+    if [ -z "$_domain" ]; then
+      _err "No domain found for BUNNY_ZONE_ID $BUNNY_ZONE_ID."
+      return 1
+    fi
+    case "$fulldomain" in
+    "$_domain")
+      _sub_domain=""
+      ;;
+    *."$_domain")
+      _sub_domain="${fulldomain%."$_domain"}"
+      ;;
+    *)
+      _err "$fulldomain is not in zone $_domain (BUNNY_ZONE_ID $BUNNY_ZONE_ID)."
+      return 1
+      ;;
+    esac
+    _domain_id="$BUNNY_ZONE_ID"
+    _debug _domain_id "$_domain_id"
+    _debug _domain "$_domain"
+    _debug _sub_domain "$_sub_domain"
+    return 0
+  fi
   ## get URL for the list of domains
   ## may get: "links":{"pages":{"last":".../v2/domains/DOM/records?page=2","next":".../v2/domains/DOM/records?page=2"}}
   DOMURL="https://api.bunny.net/dnszone"
