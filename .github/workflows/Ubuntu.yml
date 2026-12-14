@@ -39,7 +39,8 @@ jobs:
          - TEST_ACME_Server: "ZeroSSL.com"
            CA_ECDSA: "ZeroSSL ECC DV SSL CA 2"
            CA: "ZeroSSL RSA DV SSL CA 2"
-           CA_EMAIL: "githubtest@acme.sh"
+           # a random prefix is added per run, see "Run acmetest"
+           CA_EMAIL: "githubci@neilpang.com"
            TEST_PREFERRED_CHAIN: ""
          - TEST_ACME_Server: "https://localhost:9000/acme/acme/directory"
            CA_ECDSA: "Smallstep Intermediate CA"
@@ -104,6 +105,13 @@ jobs:
           && cp -r acme.sh acmetest/
     - name: Run acmetest
       run: |
+          # a new address per run: ZeroSSL limits how many EAB credentials
+          # one address may create in 30 days (error 2905)
+          if [ "$CA_EMAIL" ]; then
+            CA_EMAIL="$(openssl rand -hex 6).$CA_EMAIL"
+            export CA_EMAIL
+            echo "CA_EMAIL=$CA_EMAIL"
+          fi
           cd ../acmetest \
           && sudo --preserve-env=TEST_LOCAL,TEST_ACME_Server,CA_ECDSA,CA,CA_EMAIL,NO_ECC_384,TEST_PREFERRED_CHAIN,NO_REVOKE,TEST_IPCERT,TestingDomain,ACME_USE_WGET,CI,GITHUB_REF ./letest.sh
 

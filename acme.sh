@@ -4835,6 +4835,23 @@ _getAccountEmail() {
   _readaccountconf "ACCOUNT_EMAIL"
 }
 
+#Reads a ZeroSSL EAB response on stdin. Prints the error text of a refusal
+#{"success":false,"error":{"code":2905,"type":"...","info":"..."}}
+#and nothing when the response is not one.
+_zerossl_eab_err() {
+  _zee_resp="$(cat)"
+  if _contains "$_zee_resp" '"success": *false'; then
+    _zee_info="$(echo "$_zee_resp" | _egrep_o '"info": *"[^"]*"' | _head_n 1 | cut -d '"' -f 4)"
+    if [ -z "$_zee_info" ]; then
+      _zee_info="$(echo "$_zee_resp" | _egrep_o '"type": *"[^"]*"' | _head_n 1 | cut -d '"' -f 4)"
+    fi
+    if [ -z "$_zee_info" ]; then
+      _zee_info="$_zee_resp"
+    fi
+    printf "%s\n" "$_zee_info"
+  fi
+}
+
 #keylength
 _regAccount() {
   _initpath
@@ -4890,6 +4907,11 @@ _regAccount() {
         return 1
       fi
       _secure_debug2 _eabresp "$_eabresp"
+      _eab_err="$(echo "$_eabresp" | _zerossl_eab_err)"
+      if [ "$_eab_err" ]; then
+        _err "ZeroSSL refused to create EAB credentials: $_eab_err"
+        return 1
+      fi
       _eab_kid="$(echo "$_eabresp" | tr ',}' '\n\n' | grep '"eab_kid"' | cut -d : -f 2 | tr -d '"')"
       _secure_debug2 _eab_kid "$_eab_kid"
       if [ -z "$_eab_kid" ]; then
