@@ -4837,16 +4837,21 @@ _getAccountEmail() {
 
 #Reads a ZeroSSL EAB response on stdin. Prints the error text of a refusal
 #{"success":false,"error":{"code":2905,"type":"...","info":"..."}}
-#and nothing when the response is not one.
+#and nothing when the response is not one. An invalid_email refusal (code
+#2901, sent for an address whose domain cannot receive mail) gets a hint.
 _zerossl_eab_err() {
   _zee_resp="$(cat)"
   if _contains "$_zee_resp" '"success": *false'; then
+    _zee_type="$(echo "$_zee_resp" | _egrep_o '"type": *"[^"]*"' | _head_n 1 | cut -d '"' -f 4)"
     _zee_info="$(echo "$_zee_resp" | _egrep_o '"info": *"[^"]*"' | _head_n 1 | cut -d '"' -f 4)"
     if [ -z "$_zee_info" ]; then
-      _zee_info="$(echo "$_zee_resp" | _egrep_o '"type": *"[^"]*"' | _head_n 1 | cut -d '"' -f 4)"
+      _zee_info="$_zee_type"
     fi
     if [ -z "$_zee_info" ]; then
       _zee_info="$_zee_resp"
+    fi
+    if [ "$_zee_type" = "invalid_email" ]; then
+      _zee_info="$_zee_info. Use an address whose domain can receive mail: $PROJECT_ENTRY --register-account -m my@example.com"
     fi
     printf "%s\n" "$_zee_info"
   fi
@@ -4909,7 +4914,7 @@ _regAccount() {
       _secure_debug2 _eabresp "$_eabresp"
       _eab_err="$(echo "$_eabresp" | _zerossl_eab_err)"
       if [ "$_eab_err" ]; then
-        _err "ZeroSSL refused to create EAB credentials: $_eab_err"
+        _err "ZeroSSL refused to create EAB credentials for $_eab_email: $_eab_err"
         return 1
       fi
       _eab_kid="$(echo "$_eabresp" | tr ',}' '\n\n' | grep '"eab_kid"' | cut -d : -f 2 | tr -d '"')"
