@@ -127,6 +127,7 @@ fortigate_deploy() {
   # Include date and time to ensure unique names.
   _fortigate_cert_name="$(echo "$1" | sed 's/*/WILDCARD_/g')_$(date -u +"%Y-%m-%d_%H-%M-%S")"
   _fortigate_ckey="$2"
+  _fortigate_ccert="$3"
   _fortigate_cca="$4"
   _fortigate_cfullchain="$5"
 
@@ -154,11 +155,19 @@ fortigate_deploy() {
   FGT_PORT="${FGT_PORT:-443}"
   _debug "Using FortiGate port: $FGT_PORT"
 
+  #a leaf-only cert (e.g. a Merkle Tree Certificate) has an empty CA file; an
+  #empty one next to a full chain that is not the cert alone is an error,
+  #found before anything is imported
+  if [ -f "$_fortigate_cca" ] && [ ! -s "$_fortigate_cca" ] && [ "$(cat "$_fortigate_cfullchain" 2>/dev/null)" != "$(cat "$_fortigate_ccert" 2>/dev/null)" ]; then
+    _err "The CA cert file is empty, but the full chain is not the cert alone: $_fortigate_cfullchain"
+    return 1
+  fi
+
   # Upload the new certificate.
   _fortigate_deployer || return 1
 
   # Upload the CA certificate.
-  if [ -n "$_fortigate_cca" ] && [ -f "$_fortigate_cca" ]; then
+  if [ -n "$_fortigate_cca" ] && [ -f "$_fortigate_cca" ] && [ -s "$_fortigate_cca" ]; then
     _fortigate_upload_ca_cert || return 1
   else
     _debug "No CA certificate provided."

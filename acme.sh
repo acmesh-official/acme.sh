@@ -1699,14 +1699,24 @@ _toPkcs() {
   pfxName="$6"
   pfxCaname="$7"
 
+  #a leaf-only cert (e.g. a Merkle Tree Certificate) has an empty CA file,
+  #which "openssl pkcs12 -certfile" refuses; a missing CA file still fails,
+  #and so does an empty one when the full chain is not the cert alone
+  set --
+  if [ ! -f "$_cca" ] || [ -s "$_cca" ]; then
+    set -- -certfile "$_cca"
+  elif [ "$CERT_FULLCHAIN_PATH" ] && [ "$(cat "$CERT_FULLCHAIN_PATH" 2>/dev/null)" != "$(cat "$_ccert" 2>/dev/null)" ]; then
+    _err "The CA cert file is empty, but the full chain is not the cert alone: $CERT_FULLCHAIN_PATH"
+    return 1
+  fi
   if [ "$pfxCaname" ]; then
-    ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" -certfile "$_cca" -password "pass:$pfxPassword" -name "$pfxName" -caname "$pfxCaname"
+    ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" "$@" -password "pass:$pfxPassword" -name "$pfxName" -caname "$pfxCaname"
   elif [ "$pfxName" ]; then
-    ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" -certfile "$_cca" -password "pass:$pfxPassword" -name "$pfxName"
+    ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" "$@" -password "pass:$pfxPassword" -name "$pfxName"
   elif [ "$pfxPassword" ]; then
-    ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" -certfile "$_cca" -password "pass:$pfxPassword"
+    ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" "$@" -password "pass:$pfxPassword"
   else
-    ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" -certfile "$_cca"
+    ${ACME_OPENSSL_BIN:-openssl} pkcs12 -export -out "$_cpfx" -inkey "$_ckey" -in "$_ccert" "$@"
   fi
   if [ "$?" != "0" ]; then
     return 1
@@ -5979,6 +5989,12 @@ issue() {
   fi
 
   export Le_Next_Domain_Key="$CERT_KEY_PATH.next"
+  #a pre-generated key is used only when openssl reads it as a key:
+  #pre-generating may have failed after the file was made
+  _next_key_ok=""
+  if [ -s "$Le_Next_Domain_Key" ] && "${ACME_OPENSSL_BIN:-openssl}" pkey -in "$Le_Next_Domain_Key" -noout -passin pass: >/dev/null 2>&1; then
+    _next_key_ok="1"
+  fi
   #the length of the key the cert is issued for, and the key to stage
   _active_key_length="$_key_length"
   _staged_key=""
@@ -6002,17 +6018,30 @@ issue() {
       fi
       #A renewal uses the pre-generated key even when the key length changes, it may be
       #published already (TLSA). The new length goes to the next pre-generated key.
-      if [ "$Le_ForceNewDomainKey" = "1" ] && [ -f "$Le_Next_Domain_Key" ] && { [ "$_ACME_IS_RENEW" ] || [ "$_next_key_length" = "$_key_length" ]; }; then
+      if [ "$Le_ForceNewDomainKey" = "1" ] && [ "$_next_key_ok" ] && { [ "$_ACME_IS_RENEW" ] || [ "$_next_key_length" = "$_key_length" ]; }; then
+        #The pre-generated key signs the CSR. It replaces the current key, and
+        #the next one is pre-generated, only when the new cert is here: a failed
+        #renewal leaves a matching key and cert, and the published next key.
         _info "Using pre-generated key: $Le_Next_Domain_Key"
-        cat "$Le_Next_Domain_Key" >"$CERT_KEY_PATH"
-        echo "" >"$Le_Next_Domain_Key"
+        #With no current key there is nothing to keep: the pre-generated key is
+        #the domain key now, made private as _createkey does, and the next key
+        #is made below.
+        if [ -s "$CERT_KEY_PATH" ]; then
+          _staged_key="$Le_Next_Domain_Key"
+        elif ! { { [ -e "$CERT_KEY_PATH" ] || touch "$CERT_KEY_PATH"; } && chmod 600 "$CERT_KEY_PATH" && cat "$Le_Next_Domain_Key" >"$CERT_KEY_PATH"; }; then
+          _err "Cannot save the domain key: $CERT_KEY_PATH"
+          _clearup
+          _on_issue_err "$_post_hook"
+          return 1
+        fi
         _active_key_length="$_next_key_length"
         if [ "$_active_key_length" != "$_key_length" ]; then
           _info "The pre-generated key is $_active_key_length, the next one will be $_key_length."
         fi
-      elif [ "$_ACME_IS_RENEW" ] && [ -s "$CERT_KEY_PATH" ] && [ "$_key_length" != "$_key" ]; then
-        #A renewal that changes the key length keeps the current key and its length in the
-        #conf until the new cert is here, so a failed renewal leaves a matching key and cert.
+      elif [ "$_ACME_IS_RENEW" ] && [ -s "$CERT_KEY_PATH" ] && { [ "$_key_length" != "$_key" ] || [ "$Le_ForceNewDomainKey" = "1" ]; }; then
+        #A renewal that changes the key length, or the key with no pre-generated key to
+        #use, keeps the current key and its length in the conf until the new cert is
+        #here, so a failed renewal leaves a matching key and cert.
         _staged_key="$CERT_KEY_PATH.new"
         _info "Creating a new $_key_length domain key: $_staged_key"
         if ! _createkey "$_key_length" "$_staged_key"; then
@@ -6034,7 +6063,7 @@ issue() {
         fi
       fi
     fi
-    if [ "$Le_ForceNewDomainKey" ]; then
+    if [ "$Le_ForceNewDomainKey" ] && [ "$_staged_key" != "$Le_Next_Domain_Key" ]; then
       _info "Generating next pre-generate key."
       if [ ! -e "$Le_Next_Domain_Key" ]; then
         touch "$Le_Next_Domain_Key"
@@ -6075,6 +6104,15 @@ issue() {
     else
       _cleardomainconf "Le_ExtKeyUse"
     fi
+  fi
+
+  #a staged key replaces the domain key when the cert is here: a domain key
+  #that is not a file or cannot be written fails now, before the order
+  if [ "$_staged_key" ] && { [ ! -f "$CERT_KEY_PATH" ] || [ ! -w "$CERT_KEY_PATH" ]; }; then
+    _err "Cannot write the domain key: $CERT_KEY_PATH"
+    _clearup
+    _on_issue_err "$_post_hook"
+    return 1
   fi
 
   #a staged key saves its length when it replaces the current key
@@ -6875,7 +6913,17 @@ $_authorizations_map"
     return 1
   fi
 
-  printf '%s\n' "$response" | _pem_certs_only >"$CERT_PATH"
+  #an incomplete download must not replace the earlier cert files
+  if ! _cert_pem="$(_downloaded_certs "$response" "$responseHeaders")"; then
+    _err "The cert downloaded from the CA is incomplete: $Le_LinkCert"
+    _on_issue_err "$_post_hook"
+    return 1
+  fi
+  if ! printf '%s\n' "$_cert_pem" >"$CERT_PATH"; then
+    _err "Cannot save the cert file: $CERT_PATH"
+    _on_issue_err "$_post_hook"
+    return 1
+  fi
   _split_cert_chain "$CERT_PATH" "$CERT_FULLCHAIN_PATH" "$CA_CERT_PATH"
   if [ -z "$_preferred_chain" ]; then
     _preferred_chain=$(_readcaconf DEFAULT_PREFERRED_CHAIN)
@@ -6902,8 +6950,17 @@ $_authorizations_map"
         _relcert="$CERT_PATH.alt"
         _relfullchain="$CERT_FULLCHAIN_PATH.alt"
         _relca="$CA_CERT_PATH.alt"
-        printf '%s\n' "$response" | _pem_certs_only >"$_relcert"
-        _split_cert_chain "$_relcert" "$_relfullchain" "$_relca"
+        if ! _cert_pem="$(_downloaded_certs "$response" "$responseHeaders")"; then
+          _err "The cert downloaded from the CA is incomplete: $rel"
+          continue
+        fi
+        if ! printf '%s\n' "$_cert_pem" >"$_relcert" || ! _split_cert_chain "$_relcert" "$_relfullchain" "$_relca"; then
+          _err "Cannot save the cert files: $_relcert"
+          rm -f "$_relcert"
+          rm -f "$_relfullchain"
+          rm -f "$_relca"
+          continue
+        fi
         if [ "$DEBUG" ]; then
           _debug "rel chain issuers: " "$(_get_chain_issuers "$_relfullchain")"
         fi
@@ -6936,9 +6993,27 @@ $_authorizations_map"
 
   #the new cert is for the staged key, it replaces the current key now
   if [ "$_staged_key" ]; then
-    cat "$_staged_key" >"$CERT_KEY_PATH"
-    rm -f "$_staged_key"
-    _savedomainconf "Le_Keylength" "$_key_length"
+    #the cert files are the new cert's now and the staged key is its key: keep
+    #the staged key when it cannot be saved as the domain key
+    if [ ! -s "$_staged_key" ] || ! cat "$_staged_key" >"$CERT_KEY_PATH"; then
+      _err "Cannot save the domain key: $CERT_KEY_PATH, the new cert's key is in: $_staged_key"
+      _on_issue_err "$_post_hook"
+      return 1
+    fi
+    if [ "$_staged_key" = "$Le_Next_Domain_Key" ]; then
+      #the pre-generated key is in use: pre-generate the next one
+      _info "Generating next pre-generate key."
+      if _createkey "$_key_length" "$Le_Next_Domain_Key"; then
+        _savedomainconf "Le_NextKeylength" "$_key_length"
+      else
+        #never leave the key in use as the next key
+        _err "Cannot pre-generate domain key"
+        rm -f "$Le_Next_Domain_Key"
+      fi
+    else
+      rm -f "$_staged_key"
+    fi
+    _savedomainconf "Le_Keylength" "$_active_key_length"
   fi
 
   if [ "$Le_LinkCert" ]; then
@@ -6957,7 +7032,7 @@ $_authorizations_map"
     fi
   fi
 
-  [ -f "$CA_CERT_PATH" ] && _info "The intermediate CA cert is in: $(__green "$CA_CERT_PATH")"
+  [ -f "$CA_CERT_PATH" ] && [ -s "$CA_CERT_PATH" ] && _info "The intermediate CA cert is in: $(__green "$CA_CERT_PATH")"
   [ -f "$CERT_FULLCHAIN_PATH" ] && _info "And the full-chain cert is in: $(__green "$CERT_FULLCHAIN_PATH")"
   if [ "$Le_ForceNewDomainKey" ] && [ -e "$Le_Next_Domain_Key" ]; then
     _info "Your pre-generated key for future cert key changes is in: $(__green "$Le_Next_Domain_Key")"
@@ -7153,10 +7228,30 @@ _strip_blank_lines() {
   sed "/^[ $_sbl_tab]*\$/d"
 }
 
+#response response_headers
+#Prints the certs of a cert download. Fails for a partial (206) or an error
+#(3xx-5xx) HTTP status, and for a PEM that is incomplete or has no cert.
+_downloaded_certs() {
+  #the last status line: a header like "HTTP-Request-Id:" is not one
+  _dlc_status="$(printf '%s\n' "$2" | grep "^HTTP/" | _tail_n 1 | cut -d " " -f 2 | tr -d "\r\n")"
+  case "$_dlc_status" in
+  206 | [3-5][0-9][0-9])
+    return 1
+    ;;
+  esac
+  _dlc_pem="$(printf '%s\n' "$1" | _pem_certs_only)" || return 1
+  [ -n "$_dlc_pem" ] || return 1
+  printf '%s\n' "$_dlc_pem"
+}
+
 #Keep CA-supplied text outside certificate blocks from reaching deploy hooks.
+#Returns 1 when a block is empty, broken by another line or not closed, or a
+#BEGIN or END line is malformed or cut short: the download is incomplete.
 _pem_certs_only() {
   _pco_cr="$(printf '\r')"
+  _pco_tab="$(printf '\t')"
   _pco_cert=""
+  _pco_bad=""
   while IFS= read -r _pco_line || [ -n "$_pco_line" ]; do
     _pco_no_cr=""
     while [ "${_pco_line#*"$_pco_cr"}" != "$_pco_line" ]; do
@@ -7167,15 +7262,33 @@ _pem_certs_only() {
 
     case "$_pco_line" in
     "$BEGIN_CERT")
+      [ -z "$_pco_cert" ] || _pco_bad=1
       _pco_cert="$BEGIN_CERT"
       ;;
     "$END_CERT")
       if [ -n "$_pco_cert" ] && [ "$_pco_cert" != "$BEGIN_CERT" ]; then
         printf '%s\n' "$_pco_cert" "$END_CERT" || return 1
+      else
+        _pco_bad=1
       fi
       _pco_cert=""
       ;;
     "" | *[!ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=]*)
+      [ -z "$_pco_cert" ] || _pco_bad=1
+      #a malformed or cut BEGIN or END line, also between spaces or tabs; a
+      #line of dashes alone is text
+      _pco_line="${_pco_line#"${_pco_line%%[! $_pco_tab]*}"}"
+      _pco_line="${_pco_line%"${_pco_line##*[! $_pco_tab]}"}"
+      case "$_pco_line" in
+      *"-----BEGIN CERTIFICATE"* | *"-----END CERTIFICATE"*)
+        _pco_bad=1
+        ;;
+      "-----B"* | "-----E"*)
+        if [ "${BEGIN_CERT#"$_pco_line"}" != "$BEGIN_CERT" ] || [ "${END_CERT#"$_pco_line"}" != "$END_CERT" ]; then
+          _pco_bad=1
+        fi
+        ;;
+      esac
       _pco_cert=""
       ;;
     *)
@@ -7186,13 +7299,15 @@ $_pco_line"
       ;;
     esac
   done
+  [ -z "$_pco_cert" ] && [ -z "$_pco_bad" ]
 }
 
 _split_cert_chain() {
   _certf="$1"
   _fullchainf="$2"
   _caf="$3"
-  if [ "$(grep -- "$BEGIN_CERT" "$_certf" | wc -l)" -gt "1" ]; then
+  _cert_n="$(grep -- "$BEGIN_CERT" "$_certf" | wc -l)"
+  if [ "$_cert_n" -gt "1" ]; then
     _debug "Found cert chain"
     cat "$_certf" >"$_fullchainf"
     _end_n="$(grep -n -- "$END_CERT" "$_fullchainf" | _head_n 1 | cut -d : -f 1)"
@@ -7200,6 +7315,23 @@ _split_cert_chain() {
     sed -n "1,${_end_n}p" "$_fullchainf" >"$_certf"
     _end_n="$(_math $_end_n + 1)"
     sed -n "${_end_n},9999p" "$_fullchainf" >"$_caf"
+  elif [ "$_cert_n" -eq "1" ] && ${ACME_OPENSSL_BIN:-openssl} x509 -noout -in "$_certf" >/dev/null 2>&1; then
+    #a leaf-only response, e.g. a Merkle Tree Certificate: the full chain is
+    #the leaf itself, and an empty CA file replaces any CA cert left from an
+    #earlier chain. No cert, or one that does not parse, leaves both alone.
+    #Any two of the files may be one file (a domain named "fullchain" or "ca",
+    #or a link): the CA file is emptied first, and the cert is written back
+    #last, also when a write fails.
+    _debug "No cert chain, the CA sent the leaf cert only"
+    #the cert block alone, not other text in the file
+    _leaf_cert="$(_pem_certs_only <"$_certf")" || return
+    [ -n "$_leaf_cert" ] || return 1
+    printf "" >"$_caf" && printf "%s\n" "$_leaf_cert" >"$_fullchainf"
+    _leaf_rc="$?"
+    printf "%s\n" "$_leaf_cert" >"$_certf" || return
+    return "$_leaf_rc"
+  else
+    return 1
   fi
 }
 
