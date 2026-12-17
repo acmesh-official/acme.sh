@@ -6919,10 +6919,16 @@ $_authorizations_map"
     _on_issue_err "$_post_hook"
     return 1
   fi
-  #the cert is split into the full chain and CA files once it is saved: one
-  #that cannot be written fails now, while the earlier cert and key are kept
+  #a cert that openssl cannot read, or a full chain or CA file that cannot
+  #be written (opened to append, which changes no content), fails now,
+  #while the earlier cert and key are kept
+  if ! printf '%s\n' "$_cert_pem" | ${ACME_OPENSSL_BIN:-openssl} x509 -noout -text >/dev/null 2>&1; then
+    _err "The cert downloaded from the CA cannot be read: $Le_LinkCert"
+    _on_issue_err "$_post_hook"
+    return 1
+  fi
   for _split_out in "$CERT_FULLCHAIN_PATH" "$CA_CERT_PATH"; do
-    if [ -d "$_split_out" ] || { [ -e "$_split_out" ] && [ ! -w "$_split_out" ]; }; then
+    if ! printf "" >>"$_split_out"; then
       _err "Cannot save the cert file: $_split_out"
       _on_issue_err "$_post_hook"
       return 1
