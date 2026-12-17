@@ -6919,12 +6919,25 @@ $_authorizations_map"
     _on_issue_err "$_post_hook"
     return 1
   fi
+  #the cert is split into the full chain and CA files once it is saved: one
+  #that cannot be written fails now, while the earlier cert and key are kept
+  for _split_out in "$CERT_FULLCHAIN_PATH" "$CA_CERT_PATH"; do
+    if [ -d "$_split_out" ] || { [ -e "$_split_out" ] && [ ! -w "$_split_out" ]; }; then
+      _err "Cannot save the cert file: $_split_out"
+      _on_issue_err "$_post_hook"
+      return 1
+    fi
+  done
   if ! printf '%s\n' "$_cert_pem" >"$CERT_PATH"; then
     _err "Cannot save the cert file: $CERT_PATH"
     _on_issue_err "$_post_hook"
     return 1
   fi
-  _split_cert_chain "$CERT_PATH" "$CERT_FULLCHAIN_PATH" "$CA_CERT_PATH"
+  if ! _split_cert_chain "$CERT_PATH" "$CERT_FULLCHAIN_PATH" "$CA_CERT_PATH"; then
+    _err "Cannot split the cert into: $CERT_FULLCHAIN_PATH, $CA_CERT_PATH"
+    _on_issue_err "$_post_hook"
+    return 1
+  fi
   if [ -z "$_preferred_chain" ]; then
     _preferred_chain=$(_readcaconf DEFAULT_PREFERRED_CHAIN)
   fi
@@ -7309,7 +7322,8 @@ _split_cert_chain() {
   _cert_n="$(grep -- "$BEGIN_CERT" "$_certf" | wc -l)"
   if [ "$_cert_n" -gt "1" ]; then
     _debug "Found cert chain"
-    cat "$_certf" >"$_fullchainf"
+    #a full chain file that cannot be written leaves the cert alone
+    cat "$_certf" >"$_fullchainf" || return
     _end_n="$(grep -n -- "$END_CERT" "$_fullchainf" | _head_n 1 | cut -d : -f 1)"
     _debug _end_n "$_end_n"
     sed -n "1,${_end_n}p" "$_fullchainf" >"$_certf"

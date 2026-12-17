@@ -40,7 +40,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y cron socat wget
+          sudo apt-get install -y cron socat wget bind9-dnsutils
       - name: Clone acmetest
         run: |
           git clone --depth=1 https://github.com/acmesh-official/acmetest.git "$RUNNER_TEMP/acmetest"
@@ -54,6 +54,31 @@ jobs:
         with:
           protocol: http
           port: 80
+      # The tunnel name comes before its DNS record is live, and Let's Encrypt
+      # got NXDOMAIN when the case started at once. Ask the zone's own name
+      # server: a public resolver would cache the early NXDOMAIN (lhr.life
+      # for a day).
+      - name: Wait for the tunnel name in DNS
+        env:
+          TestingDomain: ${{ steps.tunnel.outputs.server }}
+        run: |
+          test -n "$TestingDomain"
+          ns="$(dig +short NS "${TestingDomain#*.}" | grep -v '^;' | head -n 1)"
+          if [ -z "$ns" ]; then
+            echo "::error::No name server found for ${TestingDomain#*.}."
+            exit 1
+          fi
+          # an IPv4 address only: dig prints its errors (";; ...") on stdout too,
+          # and a CNAME line may start with a digit
+          for i in $(seq 1 30); do
+            if dig +norec +short +time=2 +tries=1 @"$ns" "$TestingDomain" A | grep -q '^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*$'; then
+              echo "$TestingDomain is in DNS at $ns"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::$TestingDomain is not in DNS at $ns after 30 tries."
+          exit 1
       - name: Run the Let's Encrypt MTC case
         env:
           TestingDomain: ${{ steps.tunnel.outputs.server }}
