@@ -37,7 +37,7 @@ jobs:
            TEST_PREFERRED_CHAIN: (STAGING)
            ACME_USE_WGET: 1
          - TEST_ACME_Server: "ZeroSSL.com"
-           CA_ECDSA: "ZeroSSL ECC DV SSL CA 2"
+           CA_ECDSA: "ZeroSSL ECC DV SSL CA 3"
            CA: "ZeroSSL RSA DV SSL CA 2"
            # a random prefix is added per run, see "Run acmetest"
            CA_EMAIL: "githubci@neilpang.com"
