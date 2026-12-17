@@ -6921,8 +6921,9 @@ $_authorizations_map"
   fi
   #a cert that openssl cannot read, or a full chain or CA file that cannot
   #be written (opened to append, which changes no content), fails now,
-  #while the earlier cert and key are kept
-  if ! printf '%s\n' "$_cert_pem" | ${ACME_OPENSSL_BIN:-openssl} x509 -noout -text >/dev/null 2>&1; then
+  #while the earlier cert and key are kept. The first block alone is read:
+  #openssl 3 skips a block it cannot read and takes the next cert.
+  if ! printf '%s\n' "$_cert_pem" | sed -n "1,/$END_CERT/p" | ${ACME_OPENSSL_BIN:-openssl} x509 -noout -text >/dev/null 2>&1; then
     _err "The cert downloaded from the CA cannot be read: $Le_LinkCert"
     _on_issue_err "$_post_hook"
     return 1
@@ -6971,6 +6972,15 @@ $_authorizations_map"
         _relca="$CA_CERT_PATH.alt"
         if ! _cert_pem="$(_downloaded_certs "$response" "$responseHeaders")"; then
           _err "The cert downloaded from the CA is incomplete: $rel"
+          continue
+        fi
+        #the split reads no leaf of a chain: one that openssl cannot read
+        #(the first block alone, as above) must not replace the cert
+        if ! printf '%s\n' "$_cert_pem" | sed -n "1,/$END_CERT/p" | ${ACME_OPENSSL_BIN:-openssl} x509 -noout -text >/dev/null 2>&1; then
+          _err "The cert downloaded from the CA cannot be read: $rel"
+          rm -f "$_relcert"
+          rm -f "$_relfullchain"
+          rm -f "$_relca"
           continue
         fi
         if ! printf '%s\n' "$_cert_pem" >"$_relcert" || ! _split_cert_chain "$_relcert" "$_relfullchain" "$_relca"; then
