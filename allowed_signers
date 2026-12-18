@@ -1,12 +1,16 @@
-# acme.sh release signing key.
+# acme.sh release signing keys.
 #
-# Release tags are signed with this key. Its private half is held by the
-# maintainer and is never available to CI, so a compromise of the build
+# Release tags are signed with these keys. Their private halves are held by
+# the maintainer and are never available to CI, so a compromise of the build
 # pipeline cannot produce a tag that verifies against this file.
 #
 # Signing starts at 3.1.6; tags up to 3.1.5 are unsigned.
 #
-# Fingerprint: SHA256:M60qVafm/NUywQHXAkoQcj2v6KgkfrdSXv6mPejUUeE
+# Current key, ECDSA P-384, for tags after 3.1.8:
+#   SHA256:B/PfgloLfyhS2ukZr4bCAbCIejSHIMlmDc2pFR9pTEI
+# Previous key, Ed25519, signed 3.1.6 to 3.1.8 and stays listed so those
+# tags still verify:
+#   SHA256:M60qVafm/NUywQHXAkoQcj2v6KgkfrdSXv6mPejUUeE
 #
 # To verify a release tag, from a clone of this repository:
 #
@@ -19,4 +23,7 @@
 #
 #   git archive --format=tar.gz --prefix=acme.sh-3.1.6/ 3.1.6 > acme.sh-3.1.6.tar.gz
 #
+# Current key (ECDSA P-384):
+github@neilpang.com namespaces="git" ecdsa-sha2-nistp384 AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBFcycrz1b5TKr24mnsUNMifDl25fUW7YSL1CV68H/yVCvY1NMl7wIjCIjmsZP/zIqYdCP6BGU8LQclUTVNCwJVtgAYFeaZs+ySMZCazPZEMBfnJutpscqmQ2saRrBETjgw==
+# Previous key (Ed25519), 3.1.6 to 3.1.8:
 github@neilpang.com namespaces="git" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBTjI0HBJn3uhfT2DsNcFybfAZi3ADbIacMpz1BItKdB
