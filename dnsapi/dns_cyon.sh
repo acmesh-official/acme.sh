@@ -127,15 +127,40 @@ _cyon_print_header() {
 }
 
 _cyon_get_cookie_header() {
-  # Extract all cookies from the response headers (case-insensitive)
-  _cookies="$(grep -i "^set-cookie:" "$HTTP_HEADER" | sed 's/^[Ss]et-[Cc]ookie: //' | sed 's/;.*//' | tr '\n' '; ' | sed 's/; $//')"
-  if [ -n "$_cookies" ]; then
-    printf "Cookie: %s" "$_cookies"
+  # Merge cookies from the last response into the ones already sent (_H2),
+  # so a response that sets only one cookie does not drop the session cookie.
+  _old_cookies="$(printf "%s" "$_H2" | sed 's/^[Cc]ookie: *//' | tr ';' '\n')"
+  _new_cookies="$(grep -i "^set-cookie:" "$HTTP_HEADER" | sed 's/^[Ss]et-[Cc]ookie: *//' | sed 's/;.*//' | tr -d '\r')"
+  _merged="$(printf "%s\n%s\n" "$_old_cookies" "$_new_cookies" | awk '
+    { sub(/^ +/, ""); sub(/ +$/, "") }
+    $0 == "" { next }
+    {
+      i = index($0, "=")
+      if (i == 0) next
+      k = substr($0, 1, i - 1)
+      v = substr($0, i + 1)
+      if (!(k in val)) order[++n] = k
+      val[k] = v
+    }
+    END {
+      sep = ""
+      for (j = 1; j <= n; j++) {
+        k = order[j]
+        if (val[k] == "" || val[k] == "deleted") continue
+        printf "%s%s=%s", sep, k, val[k]
+        sep = "; "
+      }
+    }')"
+  if [ -n "$_merged" ]; then
+    printf "Cookie: %s" "$_merged"
   fi
 }
 
 _cyon_login() {
   _info "  - Logging in..."
+
+  _H2=""
+  export _H2
 
   username_encoded="$(printf "%s" "${CY_Username}" | _url_encode)"
   password_encoded="$(printf "%s" "${CY_Password}" | _url_encode)"
@@ -233,7 +258,7 @@ _cyon_change_domain_env() {
     return 1
   fi
 
-  gloo_item_key="$(printf "%s" "${domain_page_response}" | tr '\n' ' ' | sed -E -e "s/.*data-domain=\"${domain_env}\"[^<]*data-itemkey=\"([^\"]*).*/\1/")"
+  gloo_item_key="$(printf "%s" "${domain_page_response}" | tr '\n' ' ' | grep -o "data-domain=\"${domain_env}\"[^<]*data-itemkey=\"[^\"]*\"" | head -n 1 | sed -e 's/.*data-itemkey="//' -e 's/"$//')"
   _debug gloo_item_key "${gloo_item_key}"
 
   domain_env_url="https://my.cyon.ch/user/environment/setdomain/d/${domain_env}/gik/${gloo_item_key}"
