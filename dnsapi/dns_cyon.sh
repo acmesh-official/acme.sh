@@ -126,31 +126,38 @@ _cyon_print_header() {
   fi
 }
 
+# Builds the Cookie header for the next request: the cookies we already send
+# (_H2) plus the ones set by the last response. cyon sets only one cookie on
+# some responses, so replacing the whole set would drop the session cookie.
 _cyon_get_cookie_header() {
-  # Merge cookies from the last response into the ones already sent (_H2),
-  # so a response that sets only one cookie does not drop the session cookie.
   _old_cookies="$(printf "%s" "$_H2" | sed 's/^[Cc]ookie: *//' | tr ';' '\n')"
-  _new_cookies="$(grep -i "^set-cookie:" "$HTTP_HEADER" | sed 's/^[Ss]et-[Cc]ookie: *//' | sed 's/;.*//' | tr -d '\r')"
-  _merged="$(printf "%s\n%s\n" "$_old_cookies" "$_new_cookies" | awk '
+  _set_cookies="$(grep -i "^set-cookie:" "$HTTP_HEADER" | sed 's/^[Ss]et-[Cc]ookie: *//' | sed 's/;.*//' | tr -d '\r')"
+
+  # Input: "name=value" lines, old cookies first. Rules:
+  #  - a later line replaces an earlier one with the same name
+  #  - cookies keep the position where their name first appeared
+  #  - cookies with an empty value or the value "deleted" are removed
+  _merged="$(printf "%s\n%s\n" "$_old_cookies" "$_set_cookies" | awk '
     { sub(/^ +/, ""); sub(/ +$/, "") }
     $0 == "" { next }
     {
-      i = index($0, "=")
-      if (i == 0) next
-      k = substr($0, 1, i - 1)
-      v = substr($0, i + 1)
-      if (!(k in val)) order[++n] = k
-      val[k] = v
+      eq = index($0, "=")
+      if (eq == 0) next
+      name = substr($0, 1, eq - 1)
+      value = substr($0, eq + 1)
+      if (!(name in values)) names[++count] = name
+      values[name] = value
     }
     END {
-      sep = ""
-      for (j = 1; j <= n; j++) {
-        k = order[j]
-        if (val[k] == "" || val[k] == "deleted") continue
-        printf "%s%s=%s", sep, k, val[k]
-        sep = "; "
+      separator = ""
+      for (n = 1; n <= count; n++) {
+        name = names[n]
+        if (values[name] == "" || values[name] == "deleted") continue
+        printf "%s%s=%s", separator, name, values[name]
+        separator = "; "
       }
     }')"
+
   if [ -n "$_merged" ]; then
     printf "Cookie: %s" "$_merged"
   fi
@@ -260,6 +267,12 @@ _cyon_change_domain_env() {
 
   gloo_item_key="$(printf "%s" "${domain_page_response}" | tr '\n' ' ' | grep -o "data-domain=\"${domain_env}\"[^<]*data-itemkey=\"[^\"]*\"" | head -n 1 | sed -e 's/.*data-itemkey="//' -e 's/"$//')"
   _debug gloo_item_key "${gloo_item_key}"
+
+  if [ -z "${gloo_item_key}" ]; then
+    _err "    Domain ${domain_env} not found in your cyon account."
+    _err ""
+    return 1
+  fi
 
   domain_env_url="https://my.cyon.ch/user/environment/setdomain/d/${domain_env}/gik/${gloo_item_key}"
 
