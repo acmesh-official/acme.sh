@@ -7,25 +7,19 @@ Options:
  KAS_Login API login name
  KAS_Authtype API auth type. Default: "plain"
  KAS_Authdata API auth data (plain/sha1 modes)
- KAS_SessionFile Absolute path to an existing session token (session mode)
- KAS_SessionLastUsedFile Optional file for last successful request timestamp (session mode)
+ KAS_SessionFile Absolute path to an externally obtained session token (session mode)
 Issues: github.com/acmesh-official/acme.sh/issues/2715
 Author: squared GmbH <github@squaredgmbh.de>, Martin Kammerlander <martin.kammerlander@phlegx.com>, Marc-Oliver Lange <git@die-lang.es>
 '
 
 ########################################################################
-# An externally managed session uses only the known HTTPS API endpoint.
-if [ "${KAS_Authtype:-}" = "session" ]; then
-  KAS_Api="https://kasapi.kasserver.com/soap/KasApi.php"
-else
-  KAS_Api_GET="$(_get "https://kasapi.kasserver.com/soap/wsdl/KasApi.wsdl")"
-  KAS_Api="$(echo "$KAS_Api_GET" | tr -d ' ' | grep -i "<soap:addresslocation=" | sed "s/='/\n/g" | grep -i "http" | sed "s/'\/>//g")"
-  _info "[KAS] -> API URL $KAS_Api"
+KAS_Api_GET="$(_get "https://kasapi.kasserver.com/soap/wsdl/KasApi.wsdl")"
+KAS_Api="$(echo "$KAS_Api_GET" | tr -d ' ' | grep -i "<soap:addresslocation=" | sed "s/='/\n/g" | grep -i "http" | sed "s/'\/>//g")"
+_info "[KAS] -> API URL $KAS_Api"
 
-  KAS_Auth_GET="$(_get "https://kasapi.kasserver.com/soap/wsdl/KasAuth.wsdl")"
-  KAS_Auth="$(echo "$KAS_Auth_GET" | tr -d ' ' | grep -i "<soap:addresslocation=" | sed "s/='/\n/g" | grep -i "http" | sed "s/'\/>//g")"
-  _info "[KAS] -> AUTH URL $KAS_Auth"
-fi
+KAS_Auth_GET="$(_get "https://kasapi.kasserver.com/soap/wsdl/KasAuth.wsdl")"
+KAS_Auth="$(echo "$KAS_Auth_GET" | tr -d ' ' | grep -i "<soap:addresslocation=" | sed "s/='/\n/g" | grep -i "http" | sed "s/'\/>//g")"
+_info "[KAS] -> AUTH URL $KAS_Auth"
 
 KAS_default_ratelimit=5 # TODO - Every response delivers a ratelimit (seconds) where KASAPI is blocking a request.
 
@@ -65,14 +59,13 @@ dns_kas_add() {
   kasReqParam="$kasReqParam,\"record_data\":\"$_txtvalue\""
   kasReqParam="$kasReqParam,\"record_aux\":\"0\""
   kasReqParam="$kasReqParam,\"zone_host\":\"$_zone\""
-  response="$(_callAPI "$action" "$kasReqParam")" || return 1
-  _kas_debug_response "$response"
+  response="$(_callAPI "$action" "$kasReqParam")"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
     return 1
-  elif _contains "$response" "Fault>"; then
-    faultstring="$(_kas_fault "$response")"
+  elif _contains "$response" "<SOAP-ENV:Fault>"; then
+    faultstring="$(echo "$response" | tr -d '\n\r' | sed "s/<faultstring>/\n=> /g" | sed "s/<\/faultstring>/\n/g" | grep "=>" | sed "s/=> //g")"
     case "${faultstring}" in
     "record_already_exists")
       _info "[KAS] -> The record already exists, which must not be a problem. Please check manually."
@@ -126,14 +119,13 @@ _delete_RecordByID() {
   recId=$1
   action="delete_dns_settings"
   kasReqParam="\"record_id\":\"$recId\""
-  response="$(_callAPI "$action" "$kasReqParam")" || return 1
-  _kas_debug_response "$response"
+  response="$(_callAPI "$action" "$kasReqParam")"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
     return 1
-  elif _contains "$response" "Fault>"; then
-    faultstring="$(_kas_fault "$response")"
+  elif _contains "$response" "<SOAP-ENV:Fault>"; then
+    faultstring="$(echo "$response" | tr -d '\n\r' | sed "s/<faultstring>/\n=> /g" | sed "s/<\/faultstring>/\n/g" | grep "=>" | sed "s/=> //g")"
     case "${faultstring}" in
     "record_id_not_found")
       _info "[KAS] -> The record was not found, which perhaps is not a problem. Please check manually."
@@ -150,23 +142,32 @@ _delete_RecordByID() {
 }
 # Checks for the ENV variables and saves them
 _check_and_save() {
-  if [ "${KAS_Authtype:-}" = "session" ]; then
-    # Session credentials must never be copied into acme.sh account.conf.
-    case "$KAS_SessionFile" in
-      /*) ;;
-      *) _err "[KAS] -> Provide an absolute KAS_SessionFile path."; return 1 ;;
-    esac
-    case "$KAS_Login" in
-      ""|*[!A-Za-z0-9._-]*) _err "[KAS] -> Invalid or missing KAS_Login."; return 1 ;;
-    esac
-    if [ ! -r "$KAS_SessionFile" ]; then
-      _err "[KAS] -> Session token unavailable; authenticate again."
-      return 1
-    fi
-    return 0
-  fi
   KAS_Login="${KAS_Login:-$(_readaccountconf_mutable KAS_Login)}"
   KAS_Authtype="${KAS_Authtype:-$(_readaccountconf_mutable KAS_Authtype)}"
+  KAS_SessionFile="${KAS_SessionFile:-$(_readaccountconf_mutable KAS_SessionFile)}"
+
+  if [ "$KAS_Authtype" = "session" ]; then
+    if [ -z "$KAS_Login" ]; then
+      _err "[KAS] -> No KAS_Login provided."
+      return 1
+    fi
+    case "$KAS_SessionFile" in
+    /*) ;;
+    *)
+      _err "[KAS] -> Provide an absolute KAS_SessionFile path."
+      return 1
+      ;;
+    esac
+    if [ ! -f "$KAS_SessionFile" ] || [ ! -r "$KAS_SessionFile" ]; then
+      _err "[KAS] -> Session token file unavailable; authenticate again."
+      return 1
+    fi
+    _saveaccountconf_mutable KAS_Login "$KAS_Login"
+    _saveaccountconf_mutable KAS_Authtype "$KAS_Authtype"
+    _saveaccountconf_mutable KAS_SessionFile "$KAS_SessionFile"
+    return 0
+  fi
+
   KAS_Authdata="${KAS_Authdata:-$(_readaccountconf_mutable KAS_Authdata)}"
 
   if [ -z "$KAS_Login" ] || [ -z "$KAS_Authtype" ] || [ -z "$KAS_Authdata" ]; then
@@ -186,14 +187,13 @@ _check_and_save() {
 # See: https://github.com/Neilpang/acme.sh/wiki/DNS-API-Dev-Guide
 _get_zone_and_record_name() {
   action="get_domains"
-  response="$(_callAPI "$action")" || return 1
-  _kas_debug_response "$response"
+  response="$(_callAPI "$action")"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
     return 1
-  elif _contains "$response" "Fault>"; then
-    faultstring="$(_kas_fault "$response")"
+  elif _contains "$response" "<SOAP-ENV:Fault>"; then
+    faultstring="$(echo "$response" | tr -d '\n\r' | sed "s/<faultstring>/\n=> /g" | sed "s/<\/faultstring>/\n/g" | grep "=>" | sed "s/=> //g")"
     _err "[KAS] -> Either no domains were found or another error =>$faultstring<= occurred, please check manually."
     return 1
   fi
@@ -202,26 +202,13 @@ _get_zone_and_record_name() {
   domain="$1"
   temp_domain="$(echo "$1" | sed 's/\.$//')"
   rootzone="$domain"
-  _kas_zone_found=0
   for i in $zonen; do
     l1=${#rootzone}
     l2=${#i}
-    if [ "${KAS_Authtype:-}" = "session" ]; then
-      if [ "$temp_domain" != "$i" ] && ! _endswith "$temp_domain" ".$i"; then
-        continue
-      fi
-    elif ! _endswith "$domain" "$i"; then
-      continue
-    fi
-    if [ "$l1" -ge "$l2" ]; then
+    if _endswith "$domain" "$i" && [ "$l1" -ge "$l2" ]; then
       rootzone="$i"
-      _kas_zone_found=1
     fi
   done
-  if [ "${KAS_Authtype:-}" = "session" ] && [ "$_kas_zone_found" = 0 ]; then
-    _err "[KAS] -> No matching DNS zone found."
-    return 1
-  fi
   _zone="${rootzone}."
   temp_record_name="$(echo "$temp_domain" | sed "s/$rootzone//g")"
   _record_name="$(echo "$temp_record_name" | sed 's/\.$//')"
@@ -235,14 +222,13 @@ _get_zone_and_record_name() {
 _get_record_id() {
   action="get_dns_settings"
   kasReqParam="\"zone_host\":\"$_zone\""
-  response="$(_callAPI "$action" "$kasReqParam")" || return 1
-  _kas_debug_response "$response"
+  response="$(_callAPI "$action" "$kasReqParam")"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
     return 1
-  elif _contains "$response" "Fault>"; then
-    faultstring="$(_kas_fault "$response")"
+  elif _contains "$response" "<SOAP-ENV:Fault>"; then
+    faultstring="$(echo "$response" | tr -d '\n\r' | sed "s/<faultstring>/\n=> /g" | sed "s/<\/faultstring>/\n/g" | grep "=>" | sed "s/=> //g")"
     _err "[KAS] -> Either no domains were found or another error =>$faultstring<= occurred, please check manually."
     return 1
   fi
@@ -255,14 +241,18 @@ _get_record_id() {
 # Retrieve credential token
 _get_credential_token() {
   _credential_token=""
-  if [ "${KAS_Authtype:-}" = "session" ]; then
+  if [ "$KAS_Authtype" = "session" ]; then
     _credential_token="$(cat "$KAS_SessionFile")" || return 1
-    # KAS tokens are opaque, but must be safe in the existing JSON/XML wire format.
+    # Reject characters that cannot be represented safely in the existing SOAP body.
     case "$_credential_token" in
-      ""|*[!A-Za-z0-9._~+:/=-]*) _err "[KAS] -> Invalid session token format."; return 1 ;;
+    "" | *[!A-Za-z0-9._~+:/=-]*)
+      _err "[KAS] -> Invalid session token format."
+      return 1
+      ;;
     esac
     return 0
   fi
+
   baseParamAuth="\"kas_login\":\"$KAS_Login\""
   baseParamAuth="$baseParamAuth,\"kas_auth_type\":\"$KAS_Authtype\""
   baseParamAuth="$baseParamAuth,\"kas_auth_data\":\"$KAS_Authdata\""
@@ -278,13 +268,12 @@ _get_credential_token() {
   contentType="text/xml"
   export _H1="SOAPAction: urn:xmethodsKasApiAuthentication#KasAuth"
   response="$(_post "$data" "$KAS_Auth" "" "POST" "$contentType")"
-  _kas_debug_response "$response"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
     return 1
-  elif _contains "$response" "Fault>"; then
-    faultstring="$(_kas_fault "$response")"
+  elif _contains "$response" "<SOAP-ENV:Fault>"; then
+    faultstring="$(echo "$response" | tr -d '\n\r' | sed "s/<faultstring>/\n=> /g" | sed "s/<\/faultstring>/\n/g" | grep "=>" | sed "s/=> //g")"
     _err "[KAS] -> Could not retrieve login token or antoher error =>$faultstring<= occurred, please check manually."
     return 1
   fi
@@ -308,74 +297,11 @@ _callAPI() {
   fi
   data="$data}</Params></ns1:KasApi></SOAP-ENV:Body></SOAP-ENV:Envelope>"
 
-  if [ "${KAS_Authtype:-}" != "session" ]; then
-    _debug2 "[KAS] -> Request" "$data"
-  fi
-
   _debug "[KAS] -> Be friendly and wait $KAS_default_ratelimit seconds by default before calling KAS API."
   _sleep $KAS_default_ratelimit
 
   contentType="text/xml"
   export _H1="SOAPAction: urn:xmethodsKasApi#KasApi"
-  if [ "${KAS_Authtype:-}" = "session" ]; then
-    # Use stdin, not a credential-bearing curl argument. Do not follow redirects
-    # or honor ~/.curlrc; retain normal TLS peer/hostname verification.
-    _kas_attempt="$(_time)"
-    response="$(printf '%s' "$data" | curl -q --silent --show-error \
-      --connect-timeout 10 --max-time 30 --proto '=https' \
-      --header "SOAPAction: urn:xmethodsKasApi#KasApi" \
-      --header "Content-Type: text/xml" --data-binary @- "https://kasapi.kasserver.com/soap/KasApi.php")" || return 1
-    case "$(_kas_fault "$response")" in
-      kas_session_invalid|kas_session_expired)
-        _kas_mark_session invalid || return 1
-        ;;
-    esac
-    if _contains "$response" "KasApiResponse" && ! _contains "$response" "Fault>"; then
-      if _contains "$response" "ReturnInfo" || _contains "$response" "ReturnString"; then
-        _kas_mark_session "$_kas_attempt" || return 1
-      else
-        _err "[KAS] -> Unexpected API response."
-        return 1
-      fi
-    elif ! _contains "$response" "Fault>"; then
-      _err "[KAS] -> Invalid API response."
-      return 1
-    fi
-  else
-    response="$(_post "$data" "$KAS_Api" "" "POST" "$contentType")"
-  fi
-  _kas_debug_response "$response"
+  response="$(_post "$data" "$KAS_Api" "" "POST" "$contentType")"
   echo "$response"
 }
-
-# Never log the SOAP body of an externally managed session. Some API responses
-# may echo request metadata.
-_kas_debug_response() {
-  if [ "${KAS_Authtype:-}" != "session" ]; then
-    _debug2 "[KAS] -> Response" "$1"
-  fi
-}
-
-_kas_fault() {
-  _kas_faultcode="$(printf '%s' "$1" | tr -d '\n\r' | sed -n 's/.*<faultstring>\([^<]*\)<\/faultstring>.*/\1/p')"
-  if [ "${KAS_Authtype:-}" = "session" ]; then
-    case "$_kas_faultcode" in
-      ""|kas_session_invalid|kas_session_expired|record_already_exists|record_id_not_found) ;;
-      *) _kas_faultcode=unknown_error ;;
-    esac
-  fi
-  printf '%s' "$_kas_faultcode"
-}
-
-# The owner of a session can use this optional file to schedule keepalive.
-# A separate caller must serialize use of the token and its timestamp.
-_kas_mark_session() (
-  [ -n "${KAS_SessionLastUsedFile:-}" ] || return 0
-  case "$KAS_SessionLastUsedFile" in /*) ;; *) return 1 ;; esac
-  umask 077
-  _kas_tmp="$(mktemp "${KAS_SessionLastUsedFile}.XXXXXX")" || return 1
-  if ! printf '%s\n' "$1" > "$_kas_tmp" || ! mv -f "$_kas_tmp" "$KAS_SessionLastUsedFile"; then
-    rm -f "$_kas_tmp"
-    return 1
-  fi
-)
