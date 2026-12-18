@@ -6114,6 +6114,25 @@ issue() {
     _on_issue_err "$_post_hook"
     return 1
   fi
+  #a renewal that moves a deprecated key length to a new key keeps a copy of
+  #the old key: it may be pinned or used elsewhere. A copy that cannot be made
+  #fails now, before the order. The copy is made whole in a temp file, and is
+  #never replaced: a retry after a failed key swap or conf save must not copy
+  #the key that is there now.
+  if [ "$_staged_key" ] && [ "$_ACME_IS_RENEW" ] && [ "$(_keylength_replacement "$_key")" ] && [ -z "$(_keylength_replacement "$_active_key_length")" ]; then
+    _old_key_backup="$DOMAIN_BACKUP_PATH/key.$_key.bak"
+    if [ -f "$_old_key_backup" ] && [ -s "$_old_key_backup" ]; then
+      _info "The $_key domain key is backed up already: $_old_key_backup"
+    else
+      _info "Backing up the $_key domain key to: $_old_key_backup"
+      if ! { mkdir -p "$DOMAIN_BACKUP_PATH" && { [ -e "$_old_key_backup.new" ] || touch "$_old_key_backup.new"; } && chmod 600 "$_old_key_backup.new" && cat "$CERT_KEY_PATH" >"$_old_key_backup.new" && mv "$_old_key_backup.new" "$_old_key_backup" && [ -f "$_old_key_backup" ] && [ -s "$_old_key_backup" ]; }; then
+        _err "Cannot back up the domain key to: $_old_key_backup"
+        _clearup
+        _on_issue_err "$_post_hook"
+        return 1
+      fi
+    fi
+  fi
 
   #a staged key saves its length when it replaces the current key
   if [ -z "$_staged_key" ]; then
