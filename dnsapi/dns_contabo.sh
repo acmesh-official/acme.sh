@@ -146,8 +146,23 @@ _contabo_normalize_domain() {
 }
 
 _contabo_request_id() {
-  # 32 hex chars from openssl rand, portable across POSIX systems.
-  printf '%s\n' "$(openssl rand -hex 16)"
+  # Build a UUID v4 from openssl rand, portable across POSIX systems.
+  # Format: 8-4-4-4-12 hex with version nibble '4' and variant nibble 8|9|a|b.
+  _rid=$(openssl rand -hex 16) || return 1
+  _v=$(printf '%s' "$_rid" | cut -c 17-17)
+  case "$_v" in
+    0|1|2|3) _v=8 ;;
+    4|5|6|7) _v=9 ;;
+    a|b|c) _v=a ;;
+    *) _v=b ;;
+  esac
+  printf '%s-%s-4%s-%s%s-%s\n' \
+    "$(printf '%s' "$_rid" | cut -c 1-8)" \
+    "$(printf '%s' "$_rid" | cut -c 9-12)" \
+    "$(printf '%s' "$_rid" | cut -c 14-16)" \
+    "$_v" \
+    "$(printf '%s' "$_rid" | cut -c 18-20)" \
+    "$(printf '%s' "$_rid" | cut -c 21-32)"
 }
 
 # Small helpers: read JSON from stdin and print the first value of a key.
