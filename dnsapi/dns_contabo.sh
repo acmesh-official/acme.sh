@@ -11,6 +11,11 @@ Options:
  Contabo_APIPassword API password
 '
 
+# Plugin version (human-readable timestamp, last change: 2026-12-18)
+# Used in log output so that API runs can be matched against a specific
+# revision of this script.
+_CONTABO_VERSION="2026-12-18"
+
 _CONTABO_AUTH_URL="https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token"
 _CONTABO_API="https://api.contabo.com/v1"
 
@@ -30,6 +35,7 @@ dns_contabo_add() {
   # Reset API error flag at entry to avoid leakage from previous calls.
   _CONTABO_API_ERROR=0
 
+  _info "Contabo DNS plugin version $_CONTABO_VERSION"
   _contabo_load_credentials || return 1
   _contabo_save_credentials
 
@@ -71,6 +77,7 @@ dns_contabo_rm() {
   # Reset API error flag at entry to avoid leakage from previous calls.
   _CONTABO_API_ERROR=0
 
+  _info "Contabo DNS plugin version $_CONTABO_VERSION"
   # rm runs in an isolated subshell: load the persisted credentials again,
   # same as add does.
   _contabo_load_credentials || return 1
@@ -78,29 +85,24 @@ dns_contabo_rm() {
   _contabo_get_token || return 1
   _contabo_find_zone || return 1
 
-  # Records are returned by the API with the name relative to the zone
-  # (or "@"). Build the target name the same way add does: fulldomain
-  # minus ".<zone>", with "_acme-challenge" for apex.
-  if [ "$_CONTABO_FQDN" = "$_CONTABO_ZONE_NAME" ]; then
-    _cr_target="_acme-challenge"
-  else
-    _cr_target="${_CONTABO_FQDN%."$_CONTABO_ZONE_NAME"}"
-  fi
-
-  _contabo_find_txt_record "$_cr_target" "$_cr_txtvalue"
+  # The Contabo API returns record names as FQDN (e.g.
+  # "_acme-challenge.acmetest.namoro.de"), not relative to the zone.
+  # Match against the fulldomain as given by acme.sh (which already
+  # includes the "_acme-challenge." prefix or the domain-alias FQDN).
+  _contabo_find_txt_record "$_CONTABO_FQDN" "$_cr_txtvalue"
   _cr_find=$?
   if [ "$_cr_find" -ne 0 ]; then
     if [ "$_CONTABO_API_ERROR" = "1" ]; then
       return 1
     fi
-    _info "Contabo: no TXT record '${_cr_target}' with value '${_cr_txtvalue}' found, nothing to delete."
+    _info "Contabo: no TXT record '${_CONTABO_FQDN}' with value '${_cr_txtvalue}' found, nothing to delete."
     return 0
   fi
 
   _debug "contabo rm" "DELETE ${_CONTABO_API}/dns/zones/${_CONTABO_ZONE_NAME}/records/${CONTABO_RECORD_ID}"
   _contabo_api "DELETE" "${_CONTABO_API}/dns/zones/${_CONTABO_ZONE_NAME}/records/${CONTABO_RECORD_ID}" || return 1
 
-  _info "Contabo: deleted TXT record '${_cr_target}' (recordId: ${CONTABO_RECORD_ID})."
+  _info "Contabo: deleted TXT record '${_CONTABO_FQDN}' (recordId: ${CONTABO_RECORD_ID})."
   return 0
 }
 
@@ -249,9 +251,10 @@ _contabo_find_zone() {
   return 1
 }
 
-# Sets CONTABO_RECORD_ID for the TXT record named "$1" (relative to zone)
-# whose data equals "$2". Only exact name+value matches are deleted (rm must
-# not touch other TXT records at the same name). Returns 1 (with
+# Sets CONTABO_RECORD_ID for the TXT record whose FQDN name equals "$1"
+# (the Contabo API returns record names as FQDN, not relative to zone)
+# and whose data equals "$2". Only exact name+value matches are deleted
+# (rm must not touch other TXT records at the same name). Returns 1 (with
 # _CONTABO_API_ERROR=1) on API errors, plain 1 when the record does not
 # exist (rm treats that as idempotent success).
 _contabo_find_txt_record() {
