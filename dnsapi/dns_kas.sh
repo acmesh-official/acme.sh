@@ -60,6 +60,7 @@ dns_kas_add() {
   kasReqParam="$kasReqParam,\"record_aux\":\"0\""
   kasReqParam="$kasReqParam,\"zone_host\":\"$_zone\""
   response="$(_callAPI "$action" "$kasReqParam")"
+  _debug2 "[KAS] -> Response" "$response"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
@@ -120,6 +121,7 @@ _delete_RecordByID() {
   action="delete_dns_settings"
   kasReqParam="\"record_id\":\"$recId\""
   response="$(_callAPI "$action" "$kasReqParam")"
+  _debug2 "[KAS] -> Response" "$response"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
@@ -188,6 +190,7 @@ _check_and_save() {
 _get_zone_and_record_name() {
   action="get_domains"
   response="$(_callAPI "$action")"
+  _debug2 "[KAS] -> Response" "$response"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
@@ -223,6 +226,7 @@ _get_record_id() {
   action="get_dns_settings"
   kasReqParam="\"zone_host\":\"$_zone\""
   response="$(_callAPI "$action" "$kasReqParam")"
+  _debug2 "[KAS] -> Response" "$response"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
@@ -268,6 +272,7 @@ _get_credential_token() {
   contentType="text/xml"
   export _H1="SOAPAction: urn:xmethodsKasApiAuthentication#KasAuth"
   response="$(_post "$data" "$KAS_Auth" "" "POST" "$contentType")"
+  _debug2 "[KAS] -> Response" "$response"
 
   if [ -z "$response" ]; then
     _info "[KAS] -> Response was empty, please check manually."
@@ -297,11 +302,14 @@ _callAPI() {
   fi
   data="$data}</Params></ns1:KasApi></SOAP-ENV:Body></SOAP-ENV:Envelope>"
 
+  _debug2 "[KAS] -> Request" "$data"
+
   _debug "[KAS] -> Be friendly and wait $KAS_default_ratelimit seconds by default before calling KAS API."
   _sleep $KAS_default_ratelimit
 
   contentType="text/xml"
   export _H1="SOAPAction: urn:xmethodsKasApi#KasApi"
   response="$(_post "$data" "$KAS_Api" "" "POST" "$contentType")"
+  _debug2 "[KAS] -> Response" "$response"
   echo "$response"
 }
