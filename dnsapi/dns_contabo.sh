@@ -153,10 +153,10 @@ _contabo_request_id() {
   _rid=$(openssl rand -hex 16) || return 1
   _v=$(printf '%s' "$_rid" | cut -c 17-17)
   case "$_v" in
-    0|1|2|3) _v=8 ;;
-    4|5|6|7) _v=9 ;;
-    a|b|c) _v=a ;;
-    *) _v=b ;;
+  0 | 1 | 2 | 3) _v=8 ;;
+  4 | 5 | 6 | 7) _v=9 ;;
+  a | b | c) _v=a ;;
+  *) _v=b ;;
   esac
   printf '%s-%s-4%s-%s%s-%s\n' \
     "$(printf '%s' "$_rid" | cut -c 1-8)" \
@@ -225,7 +225,7 @@ _contabo_find_zone() {
   # Reset API error flag from previous calls before probing. The suffix
   # probing generates expected 404s that should not leak into rm's check.
   _CONTABO_API_ERROR=0
-  
+
   _CONTABO_ZONE_NAME=""
 
   _fz_candidate="$_CONTABO_FQDN"
