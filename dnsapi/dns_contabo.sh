@@ -11,10 +11,10 @@ Options:
  Contabo_APIPassword API password
 '
 
-# Plugin version (human-readable timestamp, last change: 2026-12-18)
+# Plugin version (human-readable timestamp, format: YYYY-MM-DD_HH:MM.SS UTC)
 # Used in log output so that API runs can be matched against a specific
 # revision of this script.
-_CONTABO_VERSION="2026-12-18"
+_CONTABO_VERSION="2026-12-19_00:10.05"
 
 _CONTABO_AUTH_URL="https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token"
 _CONTABO_API="https://api.contabo.com/v1"
