@@ -3,7 +3,8 @@
 dns_contabo_info='Contabo.com DNS API
 Site: contabo.com
 Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_contabo
-Issues: github.com/acmesh-official/acme.sh/issues/new?title=Report%20bugs%20to%20Contabo%20DNS%20API
+Issues: github.com/acmesh-official/acme.sh/issues/7507
+Author: Roland Schliwinski
 Options:
  Contabo_ClientID OAuth2 client id
  Contabo_ClientSecret OAuth2 client secret
