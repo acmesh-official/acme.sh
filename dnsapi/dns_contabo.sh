@@ -12,11 +12,6 @@ Options:
  Contabo_APIPassword API password
 '
 
-# Plugin version (human-readable timestamp, format: YYYY-MM-DD_HH:MM.SS UTC)
-# Used in log output so that API runs can be matched against a specific
-# revision of this script.
-_CONTABO_VERSION="2026-12-19_00:10.05"
-
 _CONTABO_AUTH_URL="https://auth.contabo.com/auth/realms/contabo/protocol/openid-connect/token"
 _CONTABO_API="https://api.contabo.com/v1"
 
@@ -36,7 +31,6 @@ dns_contabo_add() {
   # Reset API error flag at entry to avoid leakage from previous calls.
   _CONTABO_API_ERROR=0
 
-  _info "Contabo DNS plugin version $_CONTABO_VERSION"
   _contabo_load_credentials || return 1
   _contabo_save_credentials
 
@@ -78,7 +72,6 @@ dns_contabo_rm() {
   # Reset API error flag at entry to avoid leakage from previous calls.
   _CONTABO_API_ERROR=0
 
-  _info "Contabo DNS plugin version $_CONTABO_VERSION"
   # rm runs in an isolated subshell: load the persisted credentials again,
   # same as add does.
   _contabo_load_credentials || return 1
@@ -151,7 +144,7 @@ _contabo_normalize_domain() {
 _contabo_request_id() {
   # Build a UUID v4 from openssl rand, portable across POSIX systems.
   # Format: 8-4-4-4-12 hex with version nibble '4' and variant nibble 8|9|a|b.
-  _rid=$(openssl rand -hex 16) || return 1
+  _rid=$(${ACME_OPENSSL_BIN:-openssl} rand -hex 16) || return 1
   _v=$(printf '%s' "$_rid" | cut -c 17-17)
   case "$_v" in
   0 | 1 | 2 | 3) _v=8 ;;
@@ -231,15 +224,32 @@ _contabo_find_zone() {
 
   _fz_candidate="$_CONTABO_FQDN"
   while [ -n "$_fz_candidate" ]; do
+    # Reset error flag before each probe to detect new errors.
+    _CONTABO_API_ERROR=0
     _contabo_api GET "${_CONTABO_API}/dns/zones/${_fz_candidate}"
     _fz_code=$?
+
+    # Only 404 (zone not found) should continue to parent.
+    # Other errors (500, 403, etc.) should fail immediately.
     if [ "$_fz_code" -eq 0 ]; then
-      # Clear API error flag on success (previous failed probes may have set it).
+      # Clear API error flag on success.
       _CONTABO_API_ERROR=0
       _CONTABO_ZONE_NAME="$_fz_candidate"
       _debug "contabo zone" "found zone '$_CONTABO_ZONE_NAME' by suffix probing"
       return 0
     fi
+
+    # Check if this was a 404 (expected during probing).
+    _fz_status=$(grep "^HTTP" "$HTTP_HEADER" | _tail_n 1 | cut -d ' ' -f 2 | tr -d '\r\n')
+    if [ "$_fz_status" != "404" ]; then
+      # Non-404 error: fail immediately to avoid landing in wrong zone.
+      _err "Contabo: zone probe for '$_fz_candidate' failed with HTTP $_fz_status."
+      return 1
+    fi
+
+    # 404 is expected during probing, log with _debug not _err.
+    _debug "contabo zone probe" "'$_fz_candidate' returned 404, trying parent"
+
     # Drop the leftmost label and try again (suffix probing).
     case "$_fz_candidate" in
     *.*) _fz_candidate="${_fz_candidate#*.}" ;;
@@ -265,7 +275,7 @@ _contabo_find_txt_record() {
   _ft_page=1
 
   while [ "$_ft_page" -le 20 ]; do
-    _contabo_api GET "${_CONTABO_API}/dns/zones/${_CONTABO_ZONE_NAME}/records?pageNumber=${_ft_page}&pageSize=100" || return 1
+    _contabo_api GET "${_CONTABO_API}/dns/zones/${_CONTABO_ZONE_NAME}/records?page=${_ft_page}&size=100" || return 1
 
     _ft_items=0
     while IFS='' read -r _ft_obj || [ -n "$_ft_obj" ]; do
@@ -343,7 +353,7 @@ _contabo_api() {
   esac
 
   _CONTABO_API_ERROR=1
-  _aa_msg=$(printf '%s' "$_CONTABO_API_BODY" | _contabo_str errorMessage)
+  _aa_msg=$(printf '%s' "$_CONTABO_API_BODY" | _contabo_str message)
   if [ -n "$_aa_msg" ]; then
     _err "Contabo API error (HTTP $_aa_code): $_aa_msg"
   else
