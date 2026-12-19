@@ -129,38 +129,26 @@ _cyon_print_header() {
 # Builds the Cookie header for the next request: the cookies we already send
 # (_H2) plus the ones set by the last response. cyon sets only one cookie on
 # some responses, so replacing the whole set would drop the session cookie.
+# A later cookie replaces an earlier one with the same name; empty or "deleted"
+# values remove the cookie.
 _cyon_get_cookie_header() {
-  _old_cookies="$(printf "%s" "$_H2" | sed 's/^[Cc]ookie: *//' | tr ';' '\n')"
-  _set_cookies="$(grep -i "^set-cookie:" "$HTTP_HEADER" | sed 's/^[Ss]et-[Cc]ookie: *//' | sed 's/;.*//' | tr -d '\r')"
-
-  # Input: "name=value" lines, old cookies first. Rules:
-  #  - a later line replaces an earlier one with the same name
-  #  - cookies keep the position where their name first appeared
-  #  - cookies with an empty value or the value "deleted" are removed
-  _merged="$(printf "%s\n%s\n" "$_old_cookies" "$_set_cookies" | awk '
-    { sub(/^ +/, ""); sub(/ +$/, "") }
-    $0 == "" { next }
-    {
-      eq = index($0, "=")
-      if (eq == 0) next
-      name = substr($0, 1, eq - 1)
-      value = substr($0, eq + 1)
-      if (!(name in values)) names[++count] = name
-      values[name] = value
-    }
-    END {
-      separator = ""
-      for (n = 1; n <= count; n++) {
-        name = names[n]
-        if (values[name] == "" || values[name] == "deleted") continue
-        printf "%s%s=%s", separator, name, values[name]
-        separator = "; "
-      }
-    }')"
-
-  if [ -n "$_merged" ]; then
-    printf "Cookie: %s" "$_merged"
-  fi
+  _cyon_old="$(printf "%s\n" "$_H2" | sed 's/^Cookie: *//' | tr ';' '\n' | sed 's/^ *//')"
+  _cyon_new="$(grep -i "^set-cookie:" "$HTTP_HEADER" | sed 's/^[^:]*: *//;s/;.*//' | tr -d '\r')"
+  _cyon_jar=""
+  while IFS= read -r _cyon_c; do
+    _cyon_n="${_cyon_c%%=*}"
+    [ "$_cyon_n" ] || continue
+    _cyon_jar="$(printf "%s\n" "$_cyon_jar" | grep -v "^$_cyon_n=")"
+    case "${_cyon_c#*=}" in
+    "" | deleted) ;;
+    *) _cyon_jar="$(printf "%s\n%s" "$_cyon_jar" "$_cyon_c")" ;;
+    esac
+  done <<EOF
+$_cyon_old
+$_cyon_new
+EOF
+  _cyon_jar="$(printf "%s\n" "$_cyon_jar" | sed '/^$/d' | tr '\n' ';' | sed 's/;$//;s/;/; /g')"
+  [ -z "$_cyon_jar" ] || printf "Cookie: %s" "$_cyon_jar"
 }
 
 _cyon_login() {
@@ -265,7 +253,7 @@ _cyon_change_domain_env() {
     return 1
   fi
 
-  gloo_item_key="$(printf "%s" "${domain_page_response}" | tr '\n' ' ' | grep -o "data-domain=\"${domain_env}\"[^<]*data-itemkey=\"[^\"]*\"" | head -n 1 | sed -e 's/.*data-itemkey="//' -e 's/"$//')"
+  gloo_item_key="$(printf "%s\n" "${domain_page_response}" | tr '\n' ' ' | tr '<' '\n' | _egrep_o "data-domain=\"${domain_env}\".*data-itemkey=\"[^\"]*\"" | _head_n 1 | sed 's/.*data-itemkey="//;s/"$//')"
   _debug gloo_item_key "${gloo_item_key}"
 
   if [ -z "${gloo_item_key}" ]; then
