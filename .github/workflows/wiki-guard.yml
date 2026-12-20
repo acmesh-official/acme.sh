@@ -34,6 +34,8 @@ permissions:
 concurrency:
   group: wiki-guard
   cancel-in-progress: false
+  # Without this only one run can wait, and a newer one cancels it.
+  queue: max
 
 jobs:
   guard:
