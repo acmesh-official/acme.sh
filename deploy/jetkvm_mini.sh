@@ -3,7 +3,8 @@
 #
 # API: https://github.com/jetkvm/mini/blob/main/docs/api.md
 #
-# Required: curl >= 7.55.0, jq, openssl; DEPLOY_JETKVM_MINI_AUTH_FILE containing just
+# Required: curl >= 7.88.0 with %{certs} support, jq, openssl.
+# DEPLOY_JETKVM_MINI_AUTH_FILE containing just
 # "Authorization: Bearer <Admin token>" (permissions 0600).
 # Optional: DEPLOY_JETKVM_MINI_URL (default https://<certificate domain>),
 # DEPLOY_JETKVM_MINI_CA_FILE for a dedicated trust bundle.
@@ -27,6 +28,25 @@ _jkm_rpc() {
     set -- "$@" --cacert "$_jkm_rpc_ca"
   fi
   curl "$@" "$_jkm_rpc_url/api/rpc"
+}
+
+# Read the actual peer certificate from a fresh, verified HTTPS connection.
+# This works on firmware versions that omit getTLSState's applied field.
+_jkm_peer_fingerprint() {
+  _jkm_peer_url="$1"
+  _jkm_peer_ca="$2"
+  set -- -q -fsS --globoff --proto '=https' --noproxy '*' --connect-timeout 5 --max-time 15 \
+    --output /dev/null --write-out '%{certs}'
+  if [ -n "$_jkm_peer_ca" ]; then
+    set -- "$@" --cacert "$_jkm_peer_ca"
+  fi
+  _jkm_peer_certs="$(curl "$@" "$_jkm_peer_url/device/status")" || return 1
+  # curl prefixes the first PEM line with "Cert:". openssl x509 reads
+  # the first (leaf) certificate from the presented chain.
+  printf '%s\n' "$_jkm_peer_certs" |
+    sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/p' |
+    sed 's/^Cert://' |
+    openssl x509 -noout -fingerprint -sha256
 }
 
 jetkvm_mini_deploy() {
@@ -95,6 +115,13 @@ jetkvm_mini_deploy() {
   fi
   _jkm_expected="$(openssl x509 -in "$_jkm_cert" -noout -fingerprint -sha256)" || return 1
 
+  # Check that this curl build can extract the verified peer certificate
+  # before changing the device. Never fall back to unverified TLS.
+  if ! _jkm_peer_fingerprint "$_jkm_upload_url" "$_jkm_upload_ca" >/dev/null; then
+    _err "JetKVM Mini HTTPS preflight failed. Check trust and curl %{certs} support (curl >= 7.88.0)."
+    return 1
+  fi
+
   _info "Deploying JetKVM Mini certificate for $_jkm_domain..."
   # Do not use the core HTTP/debug helpers here: they can log the private key.
   _jkm_payload="$(jq -cn --rawfile certificate "$_jkm_chain" --rawfile privateKey "$_jkm_key" \
@@ -112,8 +139,8 @@ jetkvm_mini_deploy() {
       ;;
     28 | 52 | 56)
       # The listener may restart before curl receives the response. Do not
-      # upload again; confirm the applied state over verified HTTPS instead.
-      _info "JetKVM Mini upload response interrupted; checking applied state."
+      # upload again; confirm the served certificate over verified HTTPS instead.
+      _info "JetKVM Mini upload response interrupted; checking served certificate."
       ;;
     *)
       _err "JetKVM Mini setTLSState failed (curl exit $_jkm_rc)."
@@ -125,22 +152,17 @@ jetkvm_mini_deploy() {
   # Poll through the final URL and normal trust bundle, not bootstrap trust.
   _jkm_attempt=0
   while [ "$_jkm_attempt" -lt 15 ]; do
-    if _jkm_state="$(printf '%s' '{"jsonrpc":"2.0","id":2,"method":"getTLSState"}' |
-      _jkm_rpc "$DEPLOY_JETKVM_MINI_URL" "$DEPLOY_JETKVM_MINI_CA_FILE" 2>/dev/null)" &&
-      printf '%s' "$_jkm_state" | jq -e '.jsonrpc == "2.0" and .id == 2 and (has("error") | not) and .result.mode == "custom" and .result.applied == true' >/dev/null 2>&1; then
-      _jkm_pem="$(printf '%s' "$_jkm_state" | jq -er '.result.certificate')" || return 1
-      _jkm_actual="$(printf '%s' "$_jkm_pem" | openssl x509 -noout -fingerprint -sha256 2>/dev/null)"
-      if [ "$_jkm_actual" = "$_jkm_expected" ]; then
-        _savedeployconf DEPLOY_JETKVM_MINI_URL "$DEPLOY_JETKVM_MINI_URL" "base64"
-        _savedeployconf DEPLOY_JETKVM_MINI_AUTH_FILE "$DEPLOY_JETKVM_MINI_AUTH_FILE" "base64"
-        _savedeployconf DEPLOY_JETKVM_MINI_CA_FILE "$DEPLOY_JETKVM_MINI_CA_FILE" "base64"
-        _info "JetKVM Mini certificate applied and confirmed via verified HTTPS."
-        return 0
-      fi
+    if _jkm_actual="$(_jkm_peer_fingerprint "$DEPLOY_JETKVM_MINI_URL" "$DEPLOY_JETKVM_MINI_CA_FILE" 2>/dev/null)" &&
+      [ "$_jkm_actual" = "$_jkm_expected" ]; then
+      _savedeployconf DEPLOY_JETKVM_MINI_URL "$DEPLOY_JETKVM_MINI_URL" "base64"
+      _savedeployconf DEPLOY_JETKVM_MINI_AUTH_FILE "$DEPLOY_JETKVM_MINI_AUTH_FILE" "base64"
+      _savedeployconf DEPLOY_JETKVM_MINI_CA_FILE "$DEPLOY_JETKVM_MINI_CA_FILE" "base64"
+      _info "JetKVM Mini certificate applied and confirmed via verified HTTPS."
+      return 0
     fi
     _jkm_attempt=$((_jkm_attempt + 1))
     sleep 2
   done
-  _err "JetKVM Mini did not report the new applied certificate over verified HTTPS. Check the device UI before retrying."
+  _err "JetKVM Mini did not serve the expected certificate over verified HTTPS. Check the device UI before retrying."
   return 1
 }
