@@ -42,7 +42,7 @@ dns_contabo_add() {
   # name relative to the zone (e.g. "_acme-challenge" for apex,
   # "acme" for fulldomain "acme.example.net" in zone "example.net").
   if [ "$_CONTABO_FQDN" = "$_CONTABO_ZONE_NAME" ]; then
-    _ca_name="_acme-challenge"
+    _ca_name=""
   else
     _ca_name="${_CONTABO_FQDN%."$_CONTABO_ZONE_NAME"}"
   fi
@@ -351,6 +351,11 @@ _contabo_api() {
     return 0
     ;;
   esac
+
+  # Early return for GET404 - expected during zone probing
+  if [ "$_aa_method$_aa_code" = "GET404" ]; then
+    return 1
+  fi
 
   _CONTABO_API_ERROR=1
   _aa_msg=$(printf '%s' "$_CONTABO_API_BODY" | _contabo_str message)
