@@ -11,15 +11,6 @@
 # When using a custom CA bundle, include both the existing and new trust roots.
 
 jetkvm_mini_deploy() (
-  # The core JSON encoder, HTTP helpers and config writer can log secrets
-  # at higher debug levels. Keep the suppression scoped to this hook.
-  # shellcheck disable=SC2034
-  DEBUG=0
-  # shellcheck disable=SC2034
-  LOG_LEVEL=0
-  # shellcheck disable=SC2034
-  SYS_LOG=0
-
   _jkm_domain="$1"
   _jkm_key="$2"
   _jkm_cert="$3"
@@ -38,7 +29,7 @@ jetkvm_mini_deploy() (
     ;;
   esac
   case "${DEPLOY_JETKVM_MINI_URL#https://}" in
-  */* | *@* | *[[:space:]]* | *\?* | *\#*)
+  */* | *@* | *\?* | *\#*)
     _err "JetKVM Mini URL must contain only an HTTPS host and optional port."
     return 1
     ;;
@@ -78,11 +69,10 @@ jetkvm_mini_deploy() (
   fi
   _jkm_body="{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"setTLSState\",\"params\":{\"state\":{\"mode\":\"custom\",\"certificate\":\"$_jkm_cert_json\",\"privateKey\":\"$_jkm_key_json\"}}}"
 
-  # Reinitialize the standard HTTP helpers without redirects or inherited
-  # debug tracing. Preserve acme.sh's proxy and TLS configuration.
+  # Reinitialize the standard HTTP helpers without redirects.
+  # Preserve acme.sh's logging, proxy and TLS configuration.
   _resethttp
-  # shellcheck disable=SC2034
-  ACME_HTTP_NO_REDIRECTS=1
+  export ACME_HTTP_NO_REDIRECTS=1
   HTTP_HEADER="$(_mktemp)" || return 1
   trap 'rm -f "$HTTP_HEADER"' 0
   _H1="Authorization: Bearer $DEPLOY_JETKVM_MINI_TOKEN"
@@ -106,17 +96,11 @@ jetkvm_mini_deploy() (
 
   case "$_jkm_rc" in
   0)
-    # setTLSState returns JSON-RPC result:null. Require the complete object.
-    _jkm_response="$(printf '%s' "$_jkm_response" | tr -d '[:space:]')"
-    case "$_jkm_response" in
-    '{"jsonrpc":"2.0","id":1,"result":null}' | '{"jsonrpc":"2.0","result":null,"id":1}' | \
-      '{"id":1,"jsonrpc":"2.0","result":null}' | '{"id":1,"result":null,"jsonrpc":"2.0"}' | \
-      '{"result":null,"jsonrpc":"2.0","id":1}' | '{"result":null,"id":1,"jsonrpc":"2.0"}') ;;
-    *)
+    _jkm_response="$(echo "$_jkm_response" | tr -d ' \r\n')"
+    if ! _contains "$_jkm_response" '"result":null'; then
       _err "JetKVM Mini setTLSState returned an unexpected response."
       return 1
-      ;;
-    esac
+    fi
     ;;
   28 | 52 | 56)
     _info "JetKVM Mini upload response interrupted; checking the served certificate."
@@ -143,12 +127,12 @@ jetkvm_mini_deploy() (
   elif [ -n "$CA_BUNDLE" ]; then
     set -- "$@" -CAfile "$CA_BUNDLE"
   fi
-  _jkm_peer="$("${ACME_OPENSSL_BIN:-openssl}" "$@" </dev/null 2>/dev/null)" &&
-    _jkm_actual="$(printf '%s\n' "$_jkm_peer" | "${ACME_OPENSSL_BIN:-openssl}" x509 -noout -fingerprint -sha256 2>/dev/null)" &&
-    [ "$_jkm_actual" = "$_jkm_expected" ] || {
+  if ! _jkm_peer="$("${ACME_OPENSSL_BIN:-openssl}" "$@" </dev/null 2>/dev/null)" ||
+    ! _jkm_actual="$(printf '%s\n' "$_jkm_peer" | "${ACME_OPENSSL_BIN:-openssl}" x509 -noout -fingerprint -sha256 2>/dev/null)" ||
+    [ "$_jkm_actual" != "$_jkm_expected" ]; then
     _err "JetKVM Mini did not serve the expected certificate over verified TLS. Check the device before retrying."
     return 1
-  }
+  fi
 
   _savedeployconf DEPLOY_JETKVM_MINI_URL "$DEPLOY_JETKVM_MINI_URL" "base64" || return 1
   _savedeployconf DEPLOY_JETKVM_MINI_TOKEN "$DEPLOY_JETKVM_MINI_TOKEN" "base64" || return 1
