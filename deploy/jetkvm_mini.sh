@@ -13,8 +13,11 @@
 jetkvm_mini_deploy() (
   # The core JSON encoder, HTTP helpers and config writer can log secrets
   # at higher debug levels. Keep the suppression scoped to this hook.
+  # shellcheck disable=SC2034
   DEBUG=0
+  # shellcheck disable=SC2034
   LOG_LEVEL=0
+  # shellcheck disable=SC2034
   SYS_LOG=0
 
   _jkm_domain="$1"
@@ -78,6 +81,7 @@ jetkvm_mini_deploy() (
   # Reinitialize the standard HTTP helpers without redirects or inherited
   # debug tracing. Preserve acme.sh's proxy and TLS configuration.
   _resethttp
+  # shellcheck disable=SC2034
   ACME_HTTP_NO_REDIRECTS=1
   HTTP_HEADER="$(_mktemp)" || return 1
   trap 'rm -f "$HTTP_HEADER"' 0
