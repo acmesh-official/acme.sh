@@ -5523,21 +5523,25 @@ _ns_purge_cf() {
   _debug2 response "$response"
 }
 
-#checks if cf server is available
-_ns_is_available_cf() {
-  if _get "https://cloudflare-dns.com" "" 10 >/dev/null; then
-    return 0
-  else
+#endpoint
+#checks if the doh server answers a real query on the endpoint the lookups use
+_ns_is_available_impl() {
+  _ns_a_ep="$1"
+  _debug2 "_ns_a_ep" "$_ns_a_ep"
+  if ! _ns_a_resp="$(_H1="accept: application/dns-json" _get "$_ns_a_ep?name=example.com&type=A" "" 10)"; then
     return 1
   fi
+  _debug2 "_ns_a_resp" "$_ns_a_resp"
+  _contains "$_ns_a_resp" '"Status": *0[,}]'
+}
+
+#checks if cf server is available
+_ns_is_available_cf() {
+  _ns_is_available_impl "https://cloudflare-dns.com/dns-query"
 }
 
 _ns_is_available_google() {
-  if _get "https://dns.google" "" 10 >/dev/null; then
-    return 0
-  else
-    return 1
-  fi
+  _ns_is_available_impl "https://dns.google/resolve"
 }
 
 #domain, type
@@ -5549,11 +5553,7 @@ _ns_lookup_google() {
 }
 
 _ns_is_available_ali() {
-  if _get "https://dns.alidns.com" "" 10 >/dev/null; then
-    return 0
-  else
-    return 1
-  fi
+  _ns_is_available_impl "https://dns.alidns.com/resolve"
 }
 
 #domain, type
@@ -5565,11 +5565,7 @@ _ns_lookup_ali() {
 }
 
 _ns_is_available_dp() {
-  if _get "https://doh.pub" "" 10 >/dev/null; then
-    return 0
-  else
-    return 1
-  fi
+  _ns_is_available_impl "https://doh.pub/dns-query"
 }
 
 #dnspod
