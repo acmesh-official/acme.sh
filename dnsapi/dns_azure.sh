@@ -133,7 +133,7 @@ dns_azure_add() {
     _debug "$vlist"
     existingts="$(echo "$response" | _egrep_o "\"acmetscheck\"\\s*:\\s*\"[^\"]*\"" | _head_n 1 | cut -d : -f 2 | tr -d "\"")"
     if [ -z "$existingts" ]; then
-      # the record was not created by acme.sh. Copy the exisiting entires
+      # the record was not created by acme.sh. Copy the existing entires
       existingts=$timestamp
     fi
     _diff="$(_math "$timestamp - $existingts")"
