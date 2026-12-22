@@ -99,7 +99,7 @@ baidu_cdn_deploy() {
 
   _payload="{\"domains\":[${_domains_json}],\"certificate\":${_certificate}}"
   _baidu_cdn_request POST /v2/domain/certificate action=put "$_payload" || return 1
-  if ! printf '%s' "$response" | tr -d '\r\n' | grep -Eq '"certId"[[:space:]]*:[[:space:]]*"[^"]+"'; then
+  if ! _contains "$response" "\"certId\""; then
     _err "Failed to deploy certificate to Baidu Cloud CDN: $response"
     return 1
   fi
@@ -135,13 +135,13 @@ _baidu_cdn_add_domains() {
 # and older OpenSSL versions that do not support x509 -ext.
 _baidu_cdn_sans() {
   "${ACME_OPENSSL_BIN:-openssl}" x509 -in "$1" -noout -text | awk '
-    /^[[:space:]]*X509v3 Subject Alternative Name:/ { san = 1; next }
+    /^[ 	]*X509v3 Subject Alternative Name:/ { san = 1; next }
     san {
       if ($0 !~ /DNS:/) exit
       n = split($0, names, ",")
       for (i = 1; i <= n; i++) {
-        if (sub(/^[[:space:]]*DNS:/, "", names[i])) {
-          sub(/\.?[[:space:]]*$/, "", names[i])
+        if (sub(/^[ 	]*DNS:/, "", names[i])) {
+          sub(/\.?[ 	]*$/, "", names[i])
           if (length(names[i])) print tolower(names[i])
         }
       }
@@ -165,15 +165,33 @@ _baidu_cdn_filter_sans() {
   '
 }
 
+# Check DNS labels in the shell for compatibility with Solaris grep.
+_baidu_cdn_valid_reference() {
+  [ "${#1}" -le 253 ] || return 1
+  _cdn_host="${1#\*.}"
+  [ "${_cdn_host#*.}" != "$_cdn_host" ] || return 1
+  while :; do
+    _cdn_label="${_cdn_host%%.*}"
+    case "$_cdn_label" in
+    "" | -* | *- | *[!a-z0-9-]*) return 1 ;;
+    esac
+    [ "${#_cdn_label}" -le 63 ] || return 1
+    case "$_cdn_host" in
+    *.*) _cdn_host="${_cdn_host#*.}" ;;
+    [a-z]*) return 0 ;;
+    *) return 1 ;;
+    esac
+  done
+}
+
 _baidu_cdn_discover() {
-  if ! printf '%s\n' "$_cdn_sans" | grep -Eq '^\*\.[a-z0-9.-]+$'; then
+  if ! _contains "$_cdn_sans" '^[*][.][a-z0-9.-][a-z0-9.-]*$'; then
     _err "DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN requires a wildcard DNS SAN"
     return 1
   fi
   _cdn_reference="$(printf '%s' "$DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN" | tr '\r\n' ' ' | _lower_case)"
   _cdn_reference="${_cdn_reference%.}"
-  if [ "${#_cdn_reference}" -gt 253 ] ||
-    ! printf '%s\n' "$_cdn_reference" | LC_ALL=C grep -Eq '^(\*\.)?([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'; then
+  if ! LC_ALL=C _baidu_cdn_valid_reference "$_cdn_reference"; then
     _err "DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN must be a single CDN domain"
     return 1
   fi
@@ -194,10 +212,10 @@ _baidu_cdn_discover() {
 
 # Split quoted strings first, so punctuation in certificate names stays intact.
 _baidu_cdn_json_tokens() {
-  sed 's/\("[^"\\]*\(\\.[^"\\]*\)*"\)/\
+  tr -d '\r' | sed 's/\("[^"\\]*\(\\.[^"\\]*\)*"\)/\
 \1\
 /g' | sed '/^"/!{
-s/[[:space:]]//g
+s/[ 	]//g
 s/\([][{}:,]\)/\
 \1\
 /g
@@ -333,6 +351,7 @@ _baidu_cdn_request() {
   _url="https://${BAIDU_CDN_HOST}${_cdn_path}${_cdn_query:+?$_cdn_query}"
   _content_type="application/json; charset=utf-8"
   _payload_hash="$(printf "%s" "$_cdn_body" | _digest sha256 hex)"
+  _cdn_attempt=1
 
   while :; do
     _ts="$(_utc_date | sed 's/ /T/')Z"
@@ -353,7 +372,8 @@ _baidu_cdn_request() {
       response="$(_post "$_cdn_body" "$_url" "" "POST" "$_content_type")" || _cdn_ret=$?
     fi
     _cdn_status="$(awk '$1 ~ /^HTTP\// {code = $2} END {print code}' "$HTTP_HEADER" | tr -d '\r')"
-    if [ "$_cdn_status" = 429 ]; then
+    if [ "$_cdn_status" = 429 ] && [ "$_cdn_attempt" -lt 5 ]; then
+      _cdn_attempt=$((_cdn_attempt + 1))
       _info "Baidu Cloud CDN rate limit reached, retrying in 30 seconds"
       sleep 30 || return 1
       continue
@@ -361,7 +381,7 @@ _baidu_cdn_request() {
     case "$_cdn_ret:$_cdn_status" in
     0:2??) return 0 ;;
     esac
-    _err "Baidu Cloud CDN $_cdn_method $_cdn_path failed (HTTP $_cdn_status)"
+    _err "Baidu Cloud CDN $_cdn_method $_cdn_path failed (HTTP $_cdn_status): $response"
     return 1
   done
 }
