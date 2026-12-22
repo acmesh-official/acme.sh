@@ -28,6 +28,11 @@
 # certificate main domain is used. The combined list must contain at most
 # 100 unique domains, since separate uploads create different certIds.
 # export DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN="cdn.example.com"
+#
+# With automatic discovery, skip these exact CDN names for this run only.
+# A wildcard entry matches only the literal wildcard CDN name. Excluding
+# the reference or an explicitly requested domain stops the deployment.
+# export DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN="old.example.com *.static.example.com"
 
 BAIDU_CDN_HOST="cdn.baidubce.com"
 _BAIDU_CDN_BCE_AUTH_RESULT=""
@@ -53,6 +58,11 @@ baidu_cdn_deploy() {
   _getdeployconf DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN
   _cdn_domains=""
   _cdn_reference=""
+  # Read exclusions only from this invocation. Skipped domains keep the old certId.
+  _cdn_exclusions=""
+  if [ "$DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN" ] && [ "$DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN" ]; then
+    _cdn_exclusions="$(printf '%s' "$DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN" | tr '\r\n' ' ')"
+  fi
   if [ ! -s "$_cfullchain" ] || [ ! -s "$_ckey" ]; then
     _err "Missing certificate chain or private key for $_cdomain"
     return 1
@@ -106,27 +116,36 @@ baidu_cdn_deploy() {
   _info "Certificate deployed to Baidu Cloud CDN for: $_domains_json"
 }
 
-# Merge one page with the existing targets. Once a 101st distinct domain
-# appears, no later page can bring the count back within the upload limit.
+# The first input line holds exclusions. Only discovered names may be skipped.
+# Stop as soon as the merged list exceeds 100 distinct targets.
 _baidu_cdn_add_domains() {
   [ "$1" ] || return 0
-  _cdn_domains="$(printf '%s\n' "$_cdn_domains" "$1" | awk '
+  _cdn_domains="$(printf '%s\n' "$_cdn_exclusions" "$_cdn_domains" "$1" | awk -v mode="${2:-required}" '
     {
       for (i = 1; i <= NF; i++) {
         d = tolower($i)
         sub(/\.$/, "", d)
         if (d !~ /^(\*\.)?[a-z0-9_.-]+$/) exit 1
+        if (NR == 1) {
+          excluded[d] = 1
+          continue
+        }
+        if (d in excluded) {
+          if (mode == "discovered") continue
+          print d
+          exit 102
+        }
         if (seen[d]++) continue
         if (++count > 100) exit 101
         print d
       }
     }
   ')" || {
-    if [ "$?" = 101 ]; then
-      _err "Baidu Cloud CDN deployment exceeds the maximum of 100 unique domains. No certificate was uploaded."
-    else
-      _err "Invalid Baidu Cloud CDN domain list"
-    fi
+    case "$?" in
+    101) _err "Baidu Cloud CDN deployment exceeds the maximum of 100 unique domains. No certificate was uploaded." ;;
+    102) _err "DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN conflicts with required domain $(printf '%s\n' "$_cdn_domains" | _tail_n 1)" ;;
+    *) _err "Invalid Baidu Cloud CDN domain list" ;;
+    esac
     return 1
   }
 }
@@ -334,7 +353,7 @@ _baidu_cdn_list_domains() {
     if [ "$_cdn_candidates" ]; then
       _cdn_candidates="$(printf '%s' "$_cdn_candidates" | _lower_case)"
       _cdn_matches="$(_baidu_cdn_filter_sans "$_cdn_candidates")" || return 1
-      _baidu_cdn_add_domains "$_cdn_matches" || return 1
+      _baidu_cdn_add_domains "$_cdn_matches" discovered || return 1
     fi
     [ "$_cdn_rows" -eq "$_cdn_page_size" ] || return 0
     _cdn_page=$((_cdn_page + 1))
