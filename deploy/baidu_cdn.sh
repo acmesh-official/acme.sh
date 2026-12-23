@@ -29,10 +29,15 @@
 # 100 unique domains, since separate uploads create different certIds.
 # export DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN="cdn.example.com"
 #
-# With automatic discovery, skip these exact CDN names for this run only.
+# With automatic discovery, skip these exact CDN names. The exclusion list
+# is saved with the reference domain and reused on retries and renewals.
 # A wildcard entry matches only the literal wildcard CDN name. Excluding
 # the reference or an explicitly requested domain stops the deployment.
 # export DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN="old.example.com *.static.example.com"
+#
+# To effectively clear the exclusion list, set it to a name that matches no
+# CDN domain and run --deploy again with automatic discovery enabled.
+# export DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN="none.invalid"
 
 BAIDU_CDN_HOST="cdn.baidubce.com"
 _BAIDU_CDN_BCE_AUTH_RESULT=""
@@ -56,9 +61,9 @@ baidu_cdn_deploy() {
 
   _getdeployconf DEPLOY_BAIDU_CDN_DOMAIN
   _getdeployconf DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN
+  _getdeployconf DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN
   _cdn_domains=""
   _cdn_reference=""
-  # Read exclusions only from this invocation. Skipped domains keep the old certId.
   _cdn_exclusions=""
   if [ "$DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN" ] && [ "$DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN" ]; then
     _cdn_exclusions="$(printf '%s' "$DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN" | tr '\r\n' ' ')"
@@ -94,6 +99,9 @@ baidu_cdn_deploy() {
   _domains_json="$(printf '%s\n' "$_cdn_domains" | awk '{printf "%s\"%s\"", (NR > 1 ? "," : ""), $0}')" || return 1
   if [ "$_cdn_reference" ]; then
     _savedeployconf DEPLOY_BAIDU_CDN_WILDCARD_APPLY_ALL_DOMAIN "$_cdn_reference"
+  fi
+  if [ "$_cdn_exclusions" ]; then
+    _savedeployconf DEPLOY_BAIDU_CDN_WILDCARD_APPLY_EXCLUDE_DOMAIN "$_cdn_exclusions"
   fi
   if [ "$DEPLOY_BAIDU_CDN_DOMAIN" ]; then
     _savedeployconf DEPLOY_BAIDU_CDN_DOMAIN "$DEPLOY_BAIDU_CDN_DOMAIN"
