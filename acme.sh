@@ -2765,11 +2765,12 @@ _get() {
       _WGET="$_WGET --timeout=$t"
     fi
     _debug "_WGET" "$_WGET"
-    _wget_body="-"
     if [ "$onlyheader" ]; then
-      _wget_body="/dev/null"
+      # not -O /dev/null: wget2 prints the headers to stderr only with -O -
+      $_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O - "$url" 2>"$HTTP_HEADER" >/dev/null
+    else
+      $_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O - "$url" 2>"$HTTP_HEADER"
     fi
-    $_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O "$_wget_body" "$url" 2>"$HTTP_HEADER"
     ret=$?
     # busybox wget returns 1 for every error, also when the server answered with an error status
     if [ "$ret" = "1" ] && grep "^wget: server returned error" "$HTTP_HEADER" >/dev/null; then
