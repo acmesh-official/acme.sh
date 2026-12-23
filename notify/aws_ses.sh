@@ -73,10 +73,10 @@ aws_ses_send() {
   AWS_SES_SENDFROM="$AWS_SES_FROM_NAME <$AWS_SES_FROM>"
 
   AWS_SES_ACTION="Action=SendEmail"
-  AWS_SES_SOURCE="Source=$AWS_SES_SENDFROM"
-  AWS_SES_TO="Destination.ToAddresses.member.1=$AWS_SES_TO"
-  AWS_SES_SUBJECT="Message.Subject.Data=$_subject"
-  AWS_SES_MESSAGE="Message.Body.Text.Data=$_content"
+  AWS_SES_SOURCE="Source=$(printf "%s" "$AWS_SES_SENDFROM" | _url_encode)"
+  AWS_SES_TO="Destination.ToAddresses.member.1=$(printf "%s" "$AWS_SES_TO" | _url_encode)"
+  AWS_SES_SUBJECT="Message.Subject.Data=$(printf "%s" "$_subject" | _url_encode)"
+  AWS_SES_MESSAGE="Message.Body.Text.Data=$(printf "%s" "$_content" | _url_encode)"
 
   _data="${AWS_SES_ACTION}&${AWS_SES_SOURCE}&${AWS_SES_TO}&${AWS_SES_SUBJECT}&${AWS_SES_MESSAGE}"
 
@@ -259,4 +259,6 @@ aws_rest() {
       return 1
     fi
   fi
+
+  return "$_ret"
 }
