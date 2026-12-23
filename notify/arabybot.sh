@@ -71,7 +71,13 @@ arabybot_send() {
 #text max_length
 _arabybot_value() {
   _value="$(printf "%s" "$1" | tr '\r\n\t\134' '   /')"
-  _value="$(printf "%s\n" "$_value" | sed 's/  */ /g;s/^ //;s/ $//' | cut -c "1-$2" | _json_encode)"
+  _value="$(printf "%s\n" "$_value" | sed 's/  */ /g;s/^ //;s/ $//')"
+  if [ "${#_value}" -gt "$2" ]; then
+    # cut may count bytes and stop inside a character, so go back to the last space
+    _value="$(printf "%s\n" "$_value" | cut -c "1-$2")"
+    _value="${_value% *}"
+  fi
+  _value="$(printf "%s\n" "$_value" | _json_encode)"
   _value="${_value%\\n}"
   printf "%s" "${_value:--}"
 }
