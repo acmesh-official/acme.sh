@@ -2765,30 +2765,34 @@ _get() {
       _WGET="$_WGET --timeout=$t"
     fi
     _debug "_WGET" "$_WGET"
+    _wget_body="-"
     if [ "$onlyheader" ]; then
-      _wget_out="$($_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O /dev/null "$url" 2>&1)"
-      if _contains "$_WGET" " -d "; then
-        # Demultiplex wget debug output
-        echo "$_wget_out" >&2
-        echo "$_wget_out" | sed '/^[^ ][^ ]/d; /^ *$/d; s/^  //g' -
-      fi
-    else
-      $_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O - "$url" 2>"$HTTP_HEADER"
-      if _contains "$_WGET" " -d "; then
-        # Demultiplex wget debug output
-        cat "$HTTP_HEADER" >&2
-        _sed_i '/^[^ ][^ ]/d; /^ *$/d' "$HTTP_HEADER"
-      fi
-      if [ "$_ACME_WGET2" ]; then
-        _wget2_fix_header
-      fi
-      # remove leading whitespaces from header to match curl format
-      _sed_i 's/^  //g' "$HTTP_HEADER"
+      _wget_body="/dev/null"
     fi
+    $_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O "$_wget_body" "$url" 2>"$HTTP_HEADER"
     ret=$?
-    if [ "$ret" = "8" ]; then
+    # busybox wget returns 1 for every error, also when the server answered with an error status
+    if [ "$ret" = "1" ] && grep "^wget: server returned error" "$HTTP_HEADER" >/dev/null; then
+      ret=8
+    fi
+    if _contains "$_WGET" " -d "; then
+      # Demultiplex wget debug output
+      cat "$HTTP_HEADER" >&2
+      _sed_i '/^[^ ][^ ]/d; /^ *$/d' "$HTTP_HEADER"
+    fi
+    if [ "$_ACME_WGET2" ]; then
+      _wget2_fix_header
+    fi
+    # remove leading whitespaces from header to match curl format
+    _sed_i 's/^  //g' "$HTTP_HEADER"
+    if [ "$onlyheader" ]; then
+      # without the error messages of busybox wget
+      grep -v "^wget: " "$HTTP_HEADER"
+    fi
+    # wget returns 6 instead of 8 when the server answered with 401
+    if [ "$ret" = "8" ] || [ "$ret" = "6" ]; then
+      _debug "wget returned $ret as the server returned an error response. Let's process the response later."
       ret=0
-      _debug "wget returned 8 as the server returned a 'Bad Request' response. Let's process the response later."
     fi
     if [ "$ret" != "0" ]; then
       _err "Please refer to https://www.gnu.org/software/wget/manual/html_node/Exit-Status.html for error code: $ret"
