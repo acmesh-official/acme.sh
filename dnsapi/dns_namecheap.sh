@@ -221,8 +221,24 @@ _namecheap_post() {
   command=$1
   data="ApiUser=${NAMECHEAP_USERNAME}&ApiKey=${NAMECHEAP_API_KEY}&ClientIp=${_publicip}&UserName=${NAMECHEAP_USERNAME}&Command=${command}"
   _debug2 "_namecheap_post data" "$data"
-  response="$(_post "$data" "$NAMECHEAP_API" "" "POST")"
-  _debug2 response "$response"
+  # A rate limited request gets an HTML error page instead of an API reply.
+  # The API allows 50 requests per minute, so wait a minute and try again.
+  _nc_retries=0
+  while true; do
+    response="$(_post "$data" "$NAMECHEAP_API" "" "POST")"
+    _debug2 response "$response"
+    if _contains "$response" "<ApiResponse"; then
+      break
+    fi
+    if [ "$_nc_retries" -ge 3 ]; then
+      error="No API reply from Namecheap, the rate limit may have been exceeded."
+      _err "$error"
+      return 1
+    fi
+    _nc_retries=$((_nc_retries + 1))
+    _info "No API reply from Namecheap, possibly rate limited. Retrying in 60 seconds ($_nc_retries/3)."
+    _sleep 60
+  done
 
   if _contains "$response" "Status=\"ERROR\"" >/dev/null; then
     error=$(echo "$response" | _egrep_o ">.*<\\/Error>" | cut -d '<' -f 1 | tr -d '>')
