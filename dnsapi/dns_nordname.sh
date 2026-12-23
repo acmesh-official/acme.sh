@@ -3,7 +3,7 @@
 dns_nordname_info='NordName.com
 Site: NordName.com
 Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_nordname
-Issues: github.com/acmesh-official/acme.sh/issues/7527
+Issues: github.com/acmesh-official/acme.sh/issues/7532
 Author: @Neilpang
 Options:
  NORDNAME_API_KEY API Key
