@@ -11,7 +11,7 @@ Issues: github.com/acmesh-official/acme.sh/issues/6122
 Author: Lambiek12
 '
 
-OPENPROVIDER_API_URL="https://api.openprovider.eu/v1beta"
+OPENPROVIDER_API_URL="https://api.openprovider.eu/v1"
 
 ########  Public functions #####################
 
