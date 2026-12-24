@@ -33,7 +33,8 @@ callmebotWhatsApp_send() {
   _finalUrl="$_waUrl?phone=$_Phone_No&apikey=$_apikey&text=$_message"
   response="$(_get "$_finalUrl")"
 
-  if [ "$?" = "0" ] && _contains ".<p><b>Message queued.</b> You will receive it in a few seconds."; then
+  #over the rate limit the api answers "added into the queue" and sends the message later
+  if [ "$?" = "0" ] && { _contains "$response" "Message queued" || _contains "$response" "added into the queue"; }; then
     _info "wa send success."
     return 0
   fi
