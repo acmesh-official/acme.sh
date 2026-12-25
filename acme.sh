@@ -3850,7 +3850,10 @@ _initAPI() {
       return 0
     fi
     if [ "$_dir_cached" ]; then
+      #not usable: read the directory from the CA instead, right away
       rm -f "$_ACME_DIRECTORY_CACHE"
+      _clearAPI
+      continue
     fi
     _info "Sleeping for $_sleep_retry_sec seconds and retrying."
     _sleep "$_sleep_retry_sec"
@@ -7655,7 +7658,6 @@ renewAll() {
   #each cert is renewed in a subshell: the CA directory read for one cert
   #is passed on to the next ones in a file (see _initAPI)
   _ACME_DIRECTORY_CACHE="$(_mktemp)"
-  export _ACME_DIRECTORY_CACHE
   for di in "${CERT_HOME}"/*.* "${CERT_HOME}"/*:*; do
     _debug di "$di"
     if ! [ -d "$di" ]; then
