@@ -3792,13 +3792,14 @@ _initAPI() {
   while [ -z "$ACME_NEW_ACCOUNT" ] && [ "${_request_retry_times}" -lt "$MAX_API_RETRY_TIMES" ]; do
     _request_retry_times=$(_math "$_request_retry_times" + 1)
     #renewAll keeps the directories it read in a file, one line per CA:
-    #"url directory", so that the next cert of a CA does not fetch it again
+    #"url base64-of-directory", so that the next cert of a CA does not fetch
+    #it again
     _dir_cached=""
     if [ "$_ACME_DIRECTORY_CACHE" ] && [ -s "$_ACME_DIRECTORY_CACHE" ]; then
       while IFS=' ' read -r _dc_url _dc_dir; do
         if [ "$_dc_url" = "$_api_server" ]; then
           _debug "Using the directory read earlier in this run"
-          response="$_dc_dir"
+          response="$(printf '%s' "$_dc_dir" | _dbase64)"
           _dir_cached=1
           break
         fi
@@ -3851,7 +3852,7 @@ _initAPI() {
     _debug "ACME_RENEWAL_INFO" "$ACME_RENEWAL_INFO"
     if [ "$ACME_NEW_ACCOUNT" ] && [ "$ACME_NEW_ORDER" ]; then
       if [ "$_ACME_DIRECTORY_CACHE" ] && [ -z "$_dir_cached" ]; then
-        printf '%s %s\n' "$_api_server" "$(printf '%s' "$response" | tr '\r\n' '  ')" >>"$_ACME_DIRECTORY_CACHE"
+        printf '%s %s\n' "$_api_server" "$(printf '%s' "$response" | _base64)" >>"$_ACME_DIRECTORY_CACHE"
       fi
       return 0
     fi
