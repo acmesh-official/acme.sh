@@ -2,7 +2,7 @@
 # shellcheck disable=SC2034
 dns_openprovider_rest_info='OpenProvider (REST)
 Domains: OpenProvider.com
-Site: OpenProvider.eu
+Site: OpenProvider.com
 Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_openprovider_rest
 Options:
  OPENPROVIDER_REST_USERNAME Openprovider Account Username
@@ -11,7 +11,7 @@ Issues: github.com/acmesh-official/acme.sh/issues/6122
 Author: Lambiek12
 '
 
-OPENPROVIDER_API_URL="https://api.openprovider.eu/v1beta"
+OPENPROVIDER_API_URL="https://api.openprovider.eu/v1"
 
 ########  Public functions #####################
 
