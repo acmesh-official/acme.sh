@@ -4750,6 +4750,11 @@ _on_issue_err() {
         uri=$(echo "$ventry" | cut -d "$sep" -f 3)
         vtype=$(echo "$ventry" | cut -d "$sep" -f 4)
         _currentRoot=$(echo "$ventry" | cut -d "$sep" -f 5)
+        #a verified domain has no pending authz to flush, and its uri is empty
+        #or left over from the domain before it
+        if [ "$keyauthorization" = "$STATE_VERIFIED" ]; then
+          continue
+        fi
         __trigger_validation "$uri" "$keyauthorization"
       done
     )
