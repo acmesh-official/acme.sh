@@ -3791,14 +3791,20 @@ _initAPI() {
   _request_retry_times=0
   while [ -z "$ACME_NEW_ACCOUNT" ] && [ "${_request_retry_times}" -lt "$MAX_API_RETRY_TIMES" ]; do
     _request_retry_times=$(_math "$_request_retry_times" + 1)
-    #renewAll keeps the last directory it read in a file, so that the next
-    #cert of the same CA does not fetch it again
+    #renewAll keeps the directories it read in a file, one line per CA:
+    #"url directory", so that the next cert of a CA does not fetch it again
     _dir_cached=""
-    if [ "$_ACME_DIRECTORY_CACHE" ] && [ -s "$_ACME_DIRECTORY_CACHE" ] && [ "$(_head_n 1 <"$_ACME_DIRECTORY_CACHE")" = "$_api_server" ]; then
-      _debug "Using the directory read earlier in this run"
-      response="$(sed 1d "$_ACME_DIRECTORY_CACHE")"
-      _dir_cached=1
-    else
+    if [ "$_ACME_DIRECTORY_CACHE" ] && [ -s "$_ACME_DIRECTORY_CACHE" ]; then
+      while IFS=' ' read -r _dc_url _dc_dir; do
+        if [ "$_dc_url" = "$_api_server" ]; then
+          _debug "Using the directory read earlier in this run"
+          response="$_dc_dir"
+          _dir_cached=1
+          break
+        fi
+      done <"$_ACME_DIRECTORY_CACHE"
+    fi
+    if [ -z "$_dir_cached" ]; then
       response=$(_get "$_api_server" "" 10)
       if [ "$?" != "0" ]; then
         _debug2 "response" "$response"
@@ -3845,7 +3851,7 @@ _initAPI() {
     _debug "ACME_RENEWAL_INFO" "$ACME_RENEWAL_INFO"
     if [ "$ACME_NEW_ACCOUNT" ] && [ "$ACME_NEW_ORDER" ]; then
       if [ "$_ACME_DIRECTORY_CACHE" ] && [ -z "$_dir_cached" ]; then
-        printf '%s\n%s\n' "$_api_server" "$response" >"$_ACME_DIRECTORY_CACHE"
+        printf '%s %s\n' "$_api_server" "$(printf '%s' "$response" | tr '\r\n' '  ')" >>"$_ACME_DIRECTORY_CACHE"
       fi
       return 0
     fi
@@ -7655,8 +7661,8 @@ renewAll() {
     _err "$CERT_HOME is not a directory, please check your configuration."
     return 1
   fi
-  #each cert is renewed in a subshell: the CA directory read for one cert
-  #is passed on to the next ones in a file (see _initAPI)
+  #each cert is renewed in a subshell: the CA directories read for one cert
+  #are passed on to the next ones in a file (see _initAPI)
   _ACME_DIRECTORY_CACHE="$(_mktemp)"
   for di in "${CERT_HOME}"/*.* "${CERT_HOME}"/*:*; do
     _debug di "$di"
