@@ -126,16 +126,36 @@ _cyon_print_header() {
   fi
 }
 
+# Builds the Cookie header for the next request: the cookies we already send
+# (_H2) plus the ones set by the last response. cyon sets only one cookie on
+# some responses, so replacing the whole set would drop the session cookie.
+# A later cookie replaces an earlier one with the same name; empty or "deleted"
+# values remove the cookie.
 _cyon_get_cookie_header() {
-  # Extract all cookies from the response headers (case-insensitive)
-  _cookies="$(grep -i "^set-cookie:" "$HTTP_HEADER" | sed 's/^[Ss]et-[Cc]ookie: //' | sed 's/;.*//' | tr '\n' '; ' | sed 's/; $//')"
-  if [ -n "$_cookies" ]; then
-    printf "Cookie: %s" "$_cookies"
-  fi
+  _cyon_old="$(printf "%s\n" "$_H2" | sed 's/^Cookie: *//' | tr ';' '\n' | sed 's/^ *//')"
+  _cyon_new="$(grep -i "^set-cookie:" "$HTTP_HEADER" | sed 's/^[^:]*: *//;s/;.*//' | tr -d '\r')"
+  _cyon_jar=""
+  while IFS= read -r _cyon_c; do
+    _cyon_n="${_cyon_c%%=*}"
+    [ "$_cyon_n" ] || continue
+    _cyon_jar="$(printf "%s\n" "$_cyon_jar" | grep -v "^$_cyon_n=")"
+    case "${_cyon_c#*=}" in
+    "" | deleted) ;;
+    *) _cyon_jar="$(printf "%s\n%s" "$_cyon_jar" "$_cyon_c")" ;;
+    esac
+  done <<EOF
+$_cyon_old
+$_cyon_new
+EOF
+  _cyon_jar="$(printf "%s\n" "$_cyon_jar" | sed '/^$/d' | tr '\n' ';' | sed 's/;$//;s/;/; /g')"
+  [ -z "$_cyon_jar" ] || printf "Cookie: %s" "$_cyon_jar"
 }
 
 _cyon_login() {
   _info "  - Logging in..."
+
+  _H2=""
+  export _H2
 
   username_encoded="$(printf "%s" "${CY_Username}" | _url_encode)"
   password_encoded="$(printf "%s" "${CY_Password}" | _url_encode)"
@@ -233,8 +253,14 @@ _cyon_change_domain_env() {
     return 1
   fi
 
-  gloo_item_key="$(printf "%s" "${domain_page_response}" | tr '\n' ' ' | sed -E -e "s/.*data-domain=\"${domain_env}\"[^<]*data-itemkey=\"([^\"]*).*/\1/")"
+  gloo_item_key="$(printf "%s\n" "${domain_page_response}" | tr '\n' ' ' | tr '<' '\n' | _egrep_o "data-domain=\"${domain_env}\".*data-itemkey=\"[^\"]*\"" | _head_n 1 | sed 's/.*data-itemkey="//;s/"$//')"
   _debug gloo_item_key "${gloo_item_key}"
+
+  if [ -z "${gloo_item_key}" ]; then
+    _err "    Domain ${domain_env} not found in your cyon account."
+    _err ""
+    return 1
+  fi
 
   domain_env_url="https://my.cyon.ch/user/environment/setdomain/d/${domain_env}/gik/${gloo_item_key}"
 
