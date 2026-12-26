@@ -2157,6 +2157,10 @@ _ssldate2time() {
   if date -j -f "%b %d %T %Y %Z" "$1" +"%s" 2>/dev/null; then
     return
   fi
+  #BusyBox
+  if date -u -D "%b %d %T %Y" -d "$1" +"%s" 2>/dev/null; then
+    return
+  fi
   _err "Cannot parse _ssldate2time $1"
   return 1
 }
