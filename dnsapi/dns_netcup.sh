@@ -225,16 +225,19 @@ _nc_rest_get_domain() {
     fi
     if _contains "$response" '"success": *true'; then
       if _contains "$response" '"fqdn"'; then
-        # split the response so that first/last match cannot differ
-        # between the egrep and sed implementations of _egrep_o
-        _domain_id=$(printf "%s" "$response" | tr '{,' '\n' | _egrep_o '"id": *[0-9][0-9]*' | _head_n 1 | tr -dc '0-9')
-        _dns_managed=$(printf "%s" "$response" | tr '{,' '\n' | _egrep_o '"isDnsManaged": *[a-z][a-z]*' | _head_n 1 | sed 's/.*: *//')
-        _domain="$h"
-        if [ -n "$_domain_id" ]; then
-          return 0
+        # the fqdn filter can return other domains of the account too
+        _nc_h=$(printf "%s\n" "$h" | sed 's/\./\\./g')
+        _nc_entry=$(printf "%s\n" "$response" | tr '{' '\n' | grep -i "\"fqdn\": *\"$_nc_h\"" | _head_n 1)
+        if [ "$_nc_entry" ]; then
+          _domain_id=$(printf "%s\n" "$_nc_entry" | _egrep_o '"id": *[0-9][0-9]*' | tr -dc '0-9')
+          _dns_managed=$(printf "%s\n" "$_nc_entry" | _egrep_o '"isDnsManaged": *[a-z][a-z]*' | sed 's/.*: *//')
+          _domain="$h"
+          if [ -n "$_domain_id" ]; then
+            return 0
+          fi
+          _err "Unable to parse the domain id from the netcup REST API response: $response"
+          return 1
         fi
-        _err "Unable to parse the domain id from the netcup REST API response: $response"
-        return 1
       fi
       # an empty result, $h is not a domain of this account: walk on
     elif _contains "$response" '"code": *"resourceDoesNotExist"'; then
