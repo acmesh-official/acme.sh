@@ -2157,8 +2157,8 @@ _ssldate2time() {
   if date -j -f "%b %d %T %Y %Z" "$1" +"%s" 2>/dev/null; then
     return
   fi
-  #BusyBox
-  if date -u -D "%b %d %T %Y" -d "$1" +"%s" 2>/dev/null; then
+  #BusyBox, Omnios
+  if _httpdate2time "$(echo "$1" | sed -e 's/  \([0-9]\) / 0\1 /' -e 's/^\([A-Za-z]*\) \([0-9]*\) \([0-9:]*\) \([0-9]*\) GMT$/Sun, \2 \1 \4 \3 GMT/')"; then
     return
   fi
   _err "Cannot parse _ssldate2time $1"
