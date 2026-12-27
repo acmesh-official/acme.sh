@@ -37,43 +37,46 @@ dns_nsone_add() {
   _debug _domain "$_domain"
 
   _debug "Getting txt records"
-  _nsone_rest GET "zones/${_domain}"
-
-  if ! _contains "$response" "\"records\":"; then
+  if ! _nsone_rest GET "zones/${_domain}/$fulldomain/TXT"; then
     _err "Error"
     return 1
   fi
 
-  count=$(printf "%s\n" "$response" | _egrep_o "\"domain\":\"$fulldomain\",[^{]*\"type\":\"TXT\"" | wc -l | tr -d " ")
-  _debug count "$count"
-  if [ "$count" = "0" ]; then
+  _nsone_record_exists "$response"
+  _nsone_exists_rc=$?
+  if [ "$_nsone_exists_rc" = "2" ]; then
+    return 1
+  fi
+  if [ "$_nsone_exists_rc" != "0" ]; then
     _info "Adding record"
-
     if _nsone_rest PUT "zones/$_domain/$fulldomain/TXT" "{\"answers\":[{\"answer\":[\"$txtvalue\"]}],\"type\":\"TXT\",\"domain\":\"$fulldomain\",\"zone\":\"$_domain\",\"ttl\":0}"; then
       if _contains "$response" "$fulldomain"; then
         _info "Added"
         #todo: check if the record takes effect
         return 0
-      else
-        _err "Add txt record error."
-        return 1
       fi
     fi
     _err "Add txt record error."
-  else
-    _info "Updating record"
-    prev_txt=$(printf "%s\n" "$response" | _egrep_o "\"domain\":\"$fulldomain\",\"short_answers\":\[\"[^,]*\]" | _head_n 1 | cut -d: -f3 | cut -d, -f1)
-    _debug "prev_txt" "$prev_txt"
-
-    _nsone_rest POST "zones/$_domain/$fulldomain/TXT" "{\"answers\": [{\"answer\": [\"$txtvalue\"]},{\"answer\": $prev_txt}],\"type\": \"TXT\",\"domain\":\"$fulldomain\",\"zone\": \"$_domain\",\"ttl\":0}"
-    if [ "$?" = "0" ] && _contains "$response" "$fulldomain"; then
-      _info "Updated!"
-      #todo: check if the record takes effect
-      return 0
-    fi
-    _err "Update error"
     return 1
   fi
+
+  _info "Updating record"
+  _nsone_answers "$response"
+  _debug "existing answers" "$_nsone_answer_list"
+  if _nsone_has_answer "$txtvalue"; then
+    _info "Already exists, OK"
+    return 0
+  fi
+
+  _nsone_answer_body=$(_nsone_answer_payload "$txtvalue" "$_nsone_answer_list")
+  if _nsone_rest POST "zones/$_domain/$fulldomain/TXT" "{\"answers\":[$_nsone_answer_body],\"type\":\"TXT\",\"domain\":\"$fulldomain\",\"zone\":\"$_domain\",\"ttl\":0}" \
+    && _contains "$response" "$fulldomain"; then
+    _info "Updated!"
+    #todo: check if the record takes effect
+    return 0
+  fi
+  _err "Update error"
+  return 1
 
 }
 
@@ -90,19 +93,122 @@ dns_nsone_rm() {
   _debug _domain "$_domain"
 
   _debug "Getting txt records"
-  _nsone_rest GET "zones/${_domain}/$fulldomain/TXT"
+  if ! _nsone_rest GET "zones/${_domain}/$fulldomain/TXT"; then
+    _err "Error"
+    return 1
+  fi
 
-  count=$(printf "%s\n" "$response" | _egrep_o "\"domain\":\"$fulldomain\",.*\"type\":\"TXT\"" | wc -l | tr -d " ")
-  _debug count "$count"
-  if [ "$count" = "0" ]; then
+  _nsone_record_exists "$response"
+  _nsone_exists_rc=$?
+  if [ "$_nsone_exists_rc" = "2" ]; then
+    return 1
+  fi
+  if [ "$_nsone_exists_rc" != "0" ]; then
     _info "Don't need to remove."
-  else
+    return 0
+  fi
+
+  _nsone_answers "$response" "$txtvalue"
+  if [ "$_nsone_answer_found" != "1" ]; then
+    _info "Don't need to remove."
+    return 0
+  fi
+
+  if [ -z "$_nsone_answer_list" ]; then
     if ! _nsone_rest DELETE "zones/${_domain}/$fulldomain/TXT"; then
       _err "Delete record error."
       return 1
     fi
-    _contains "$response" ""
+    _info "Deleted"
+    return 0
   fi
+
+  _nsone_answer_body=$(_nsone_answer_payload "" "$_nsone_answer_list")
+  if _nsone_rest POST "zones/$_domain/$fulldomain/TXT" "{\"answers\":[$_nsone_answer_body],\"type\":\"TXT\",\"domain\":\"$fulldomain\",\"zone\":\"$_domain\",\"ttl\":0}" \
+    && _contains "$response" "$fulldomain"; then
+    _info "Updated!"
+    return 0
+  fi
+  _err "Update error"
+  return 1
+}
+
+
+# NS1 returns the record object on success. A missing record is
+# {"message":"record not found"}. Any other body is an API error.
+_nsone_record_exists() {
+  _body="$1"
+  if _contains "$_body" '"domain":"'"$fulldomain"'"' && _contains "$_body" '"type":"TXT"'; then
+    return 0
+  fi
+  if _contains "$_body" "record not found"; then
+    return 1
+  fi
+  _err "Error"
+  return 2
+}
+
+# Collect TXT answer strings, one per line, into _nsone_answer_list.
+# With a second argument, that answer is left out and _nsone_answer_found is set.
+_nsone_answers() {
+  _body="$1"
+  _skip="${2:-}"
+  _nsone_answer_list=""
+  _nsone_answer_found=""
+  _answers=$(printf "%s\n" "$_body" | tr '{' '\n' | _egrep_o '"answer":\["[^"]*"\]')
+  if [ -z "$_answers" ]; then
+    return 0
+  fi
+  # shellcheck disable=SC2086
+  set -- $_answers
+  for _ans in "$@"; do
+    [ -n "$_ans" ] || continue
+    _val=$(printf "%s\n" "$_ans" | sed 's/^"answer":\["//;s/"\]$//')
+    if [ -n "$_skip" ] && [ "$_val" = "$_skip" ]; then
+      _nsone_answer_found=1
+      continue
+    fi
+    _nsone_answer_list="${_nsone_answer_list}${_val}
+"
+  done
+}
+
+_nsone_has_answer() {
+  _want="$1"
+  _oldifs="$IFS"
+  IFS='
+'
+  # shellcheck disable=SC2086
+  set -- $_nsone_answer_list
+  IFS="$_oldifs"
+  for _item in "$@"; do
+    if [ "$_item" = "$_want" ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Usage: _nsone_answer_payload [first] newline-separated-rest
+_nsone_answer_payload() {
+  _first="$1"
+  _rest="$2"
+  _sep=""
+  if [ -n "$_first" ]; then
+    printf "%s" "{\"answer\":[\"$_first\"]}"
+    _sep=","
+  fi
+  _oldifs="$IFS"
+  IFS='
+'
+  # shellcheck disable=SC2086
+  set -- $_rest
+  IFS="$_oldifs"
+  for _item in "$@"; do
+    [ -n "$_item" ] || continue
+    printf "%s" "$_sep{\"answer\":[\"$_item\"]}"
+    _sep=","
+  done
 }
 
 ####################  Private functions below ##################################
@@ -140,7 +246,7 @@ _get_root() {
 _nsone_rest() {
   m=$1
   ep="$2"
-  data="$3"
+  data="${3:-}"
   _debug "$ep"
 
   export _H1="Accept: application/json"
