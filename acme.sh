@@ -1187,13 +1187,11 @@ _sign() {
     return 1
   fi
 
-  _sign_openssl="${ACME_OPENSSL_BIN:-openssl} dgst -sign $keyfile "
-
   if _isRSA "$keyfile" >/dev/null 2>&1; then
-    $_sign_openssl -$alg | _base64
+    ${ACME_OPENSSL_BIN:-openssl} dgst -sign "$keyfile" "-$alg" | _base64
   elif _isEcc "$keyfile" >/dev/null 2>&1; then
-    if ! _signedECText="$($_sign_openssl -sha$__ECC_KEY_LEN | ${ACME_OPENSSL_BIN:-openssl} asn1parse -inform DER)"; then
-      _err "Sign failed: $_sign_openssl"
+    if ! _signedECText="$(${ACME_OPENSSL_BIN:-openssl} dgst -sign "$keyfile" "-sha$__ECC_KEY_LEN" | ${ACME_OPENSSL_BIN:-openssl} asn1parse -inform DER)"; then
+      _err "Sign failed: ${ACME_OPENSSL_BIN:-openssl} dgst -sign $keyfile"
       _err "Key file: $keyfile"
       _err "Key content: $(wc -l <"$keyfile") lines"
       return 1
@@ -1848,7 +1846,7 @@ createDomainKey() {
   if [ ! -f "$CERT_KEY_PATH" ] || [ ! -s "$CERT_KEY_PATH" ] || ([ "$FORCE" ] && ! [ "$_ACME_IS_RENEW" ]) || [ "$Le_ForceNewDomainKey" = "1" ]; then
     if _createkey "$_cdl" "$CERT_KEY_PATH"; then
       _savedomainconf Le_Keylength "$_cdl"
-      _info "The domain key is here: $(__green $CERT_KEY_PATH)"
+      _info "The domain key is here: $(__green "$CERT_KEY_PATH")"
       return 0
     else
       _err "Cannot create domain key"
@@ -5710,7 +5708,7 @@ _check_dns_entries() {
 _get_chain_issuers() {
   _cfile="$1"
   if _contains "$(${ACME_OPENSSL_BIN:-openssl} help crl2pkcs7 2>&1)" "Usage: crl2pkcs7" || _contains "$(${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -help 2>&1)" "Usage: crl2pkcs7" || _contains "$(${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 help 2>&1)" "unknown option help"; then
-    ${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -nocrl -certfile $_cfile | ${ACME_OPENSSL_BIN:-openssl} pkcs7 -print_certs -text -noout | grep -i 'Issuer:' | _egrep_o "CN *=[^,]*" | cut -d = -f 2
+    ${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -nocrl -certfile "$_cfile" | ${ACME_OPENSSL_BIN:-openssl} pkcs7 -print_certs -text -noout | grep -i 'Issuer:' | _egrep_o "CN *=[^,]*" | cut -d = -f 2
   else
     _cindex=1
     for _startn in $(grep -n -- "$BEGIN_CERT" "$_cfile" | cut -d : -f 1); do
@@ -5730,7 +5728,7 @@ _get_chain_issuers() {
 _get_chain_subjects() {
   _cfile="$1"
   if _contains "$(${ACME_OPENSSL_BIN:-openssl} help crl2pkcs7 2>&1)" "Usage: crl2pkcs7" || _contains "$(${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -help 2>&1)" "Usage: crl2pkcs7" || _contains "$(${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 help 2>&1)" "unknown option help"; then
-    ${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -nocrl -certfile $_cfile | ${ACME_OPENSSL_BIN:-openssl} pkcs7 -print_certs -text -noout | grep -i 'Subject:' | _egrep_o "CN *=[^,]*" | cut -d = -f 2
+    ${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -nocrl -certfile "$_cfile" | ${ACME_OPENSSL_BIN:-openssl} pkcs7 -print_certs -text -noout | grep -i 'Subject:' | _egrep_o "CN *=[^,]*" | cut -d = -f 2
   else
     _cindex=1
     for _startn in $(grep -n -- "$BEGIN_CERT" "$_cfile" | cut -d : -f 1); do
@@ -5750,7 +5748,7 @@ _get_chain_subjects() {
 _match_issuer() {
   _cfile="$1"
   _missuer="$2"
-  _fissuers="$(_get_chain_issuers $_cfile)"
+  _fissuers="$(_get_chain_issuers "$_cfile")"
   _debug2 _fissuers "$_fissuers"
   _rootissuer="$(echo "$_fissuers" | _lower_case | _tail_n 1)"
   _debug2 _rootissuer "$_rootissuer"
@@ -7020,9 +7018,9 @@ $_authorizations_map"
         fi
         if _match_issuer "$_relfullchain" "$_preferred_chain"; then
           _info "Matched issuer in: $rel"
-          cat $_relcert >"$CERT_PATH"
-          cat $_relfullchain >"$CERT_FULLCHAIN_PATH"
-          cat $_relca >"$CA_CERT_PATH"
+          cat "$_relcert" >"$CERT_PATH"
+          cat "$_relfullchain" >"$CERT_FULLCHAIN_PATH"
+          cat "$_relca" >"$CA_CERT_PATH"
           rm -f "$_relcert"
           rm -f "$_relfullchain"
           rm -f "$_relca"
@@ -8617,7 +8615,7 @@ remove() {
   fi
 
   if mv "$DOMAIN_CONF" "$_removed_conf"; then
-    _info "$Le_Domain has been removed. The key and cert files are in $(__green $DOMAIN_PATH)"
+    _info "$Le_Domain has been removed. The key and cert files are in $(__green "$DOMAIN_PATH")"
     _info "You can remove them by yourself."
     return 0
   else
