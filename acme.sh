@@ -2146,7 +2146,7 @@ _date2time() {
 #     Apr 01 08:10:33 2022 GMT   to   1648800633
 #Not done with date(1): some BSD versions exit 0 with a wrong time here.
 _ssldate2time() {
-  if _httpdate2time "$(echo "$1" | sed -e 's/  \([0-9]\) / 0\1 /' -e 's/^\([A-Za-z]*\) \([0-9]*\) \([0-9:]*\) \([0-9]*\) GMT$/Sun, \2 \1 \4 \3 GMT/')"; then
+  if _httpdate2time "$(echo "$1" | tr -d '\r' | sed -e 's/  \([0-9]\) / 0\1 /' -e 's/^\([A-Za-z]*\) \([0-9]*\) \([0-9:]*\) \([0-9]*\) GMT$/Sun, \2 \1 \4 \3 GMT/')"; then
     return
   fi
   _err "Cannot parse _ssldate2time $1"
