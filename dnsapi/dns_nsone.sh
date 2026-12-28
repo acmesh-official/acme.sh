@@ -69,8 +69,8 @@ dns_nsone_add() {
   fi
 
   _nsone_answer_body=$(_nsone_answer_payload "$txtvalue" "$_nsone_answer_list")
-  if _nsone_rest POST "zones/$_domain/$fulldomain/TXT" "{\"answers\":[$_nsone_answer_body],\"type\":\"TXT\",\"domain\":\"$fulldomain\",\"zone\":\"$_domain\",\"ttl\":0}" \
-    && _contains "$response" "$fulldomain"; then
+  if _nsone_rest POST "zones/$_domain/$fulldomain/TXT" "{\"answers\":[$_nsone_answer_body],\"type\":\"TXT\",\"domain\":\"$fulldomain\",\"zone\":\"$_domain\",\"ttl\":0}" &&
+    _contains "$response" "$fulldomain"; then
     _info "Updated!"
     #todo: check if the record takes effect
     return 0
@@ -124,15 +124,14 @@ dns_nsone_rm() {
   fi
 
   _nsone_answer_body=$(_nsone_answer_payload "" "$_nsone_answer_list")
-  if _nsone_rest POST "zones/$_domain/$fulldomain/TXT" "{\"answers\":[$_nsone_answer_body],\"type\":\"TXT\",\"domain\":\"$fulldomain\",\"zone\":\"$_domain\",\"ttl\":0}" \
-    && _contains "$response" "$fulldomain"; then
+  if _nsone_rest POST "zones/$_domain/$fulldomain/TXT" "{\"answers\":[$_nsone_answer_body],\"type\":\"TXT\",\"domain\":\"$fulldomain\",\"zone\":\"$_domain\",\"ttl\":0}" &&
+    _contains "$response" "$fulldomain"; then
     _info "Updated!"
     return 0
   fi
   _err "Update error"
   return 1
 }
-
 
 # NS1 returns the record object on success. A missing record is
 # {"message":"record not found"}. Any other body is an API error.
