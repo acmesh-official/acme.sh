@@ -8976,7 +8976,8 @@ _setShebang() {
     _usage "Usage: file shebang"
     return 1
   fi
-  cp "$_file" "$_file.tmp"
+  # Without the copy the next line would leave only the shebang.
+  cp "$_file" "$_file.tmp" || return 1
   echo "$_shebang" >"$_file"
   sed -n 2,99999p "$_file.tmp" >>"$_file"
   rm -f "$_file.tmp"
@@ -9653,6 +9654,11 @@ installOnline() {
     fi
 
     cd "$PROJECT_NAME-$_branch"
+    if [ ! -x /usr/bin/env ]; then
+      # A router may have no /usr/bin/env, and a read-only /usr to add it to.
+      # https://github.com/acmesh-official/acme.sh/issues/7546
+      _setShebang "$PROJECT_ENTRY" "#!/bin/sh"
+    fi
     chmod +x $PROJECT_ENTRY
     ./$PROJECT_ENTRY --install "$@"
     _install_rc="$?"
