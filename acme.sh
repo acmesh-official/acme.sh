@@ -9141,6 +9141,11 @@ install() {
 
     _info "Installed to $LE_WORKING_DIR/$PROJECT_ENTRY"
 
+    if [ ! -x /usr/bin/env ]; then
+      # The cron job runs this copy directly.
+      _setShebang "$LE_WORKING_DIR/$PROJECT_ENTRY" "#!/bin/sh" || return 1
+    fi
+
     if [ -f "$PROJECT_ENTRY.completion" ]; then
       cp "$PROJECT_ENTRY.completion" "$LE_WORKING_DIR/"
       _debug "Installed bash completion to $LE_WORKING_DIR/$PROJECT_ENTRY.completion"
