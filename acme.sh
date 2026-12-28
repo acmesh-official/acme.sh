@@ -7576,6 +7576,12 @@ renew() {
     return $RENEW_SKIP
   fi
 
+  #a due cert reads the directory from the CA: issue() must stop
+  #before the pre-hook when the CA is down
+  _ACME_DIRECTORY_CACHE=""
+  if [ "$_dir_cached" ]; then
+    _clearAPI
+  fi
   _ACME_IS_RENEW="1"
   Le_ReloadCmd="$(_readdomainconf Le_ReloadCmd)"
   Le_PreHook="$(_readdomainconf Le_PreHook)"
