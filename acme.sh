@@ -2141,18 +2141,10 @@ _date2time() {
 }
 
 #support the output format of openssl -enddate:
-#     Apr 01 08:10:33 2022 GMT   to   1641283833
+#     Apr 01 08:10:33 2022 GMT   to   1648800633
+#Not done with date(1): some BSD versions exit 0 with a wrong time here.
 _ssldate2time() {
-  #Linux
-  if date -u -d "$1" +"%s" 2>/dev/null; then
-    return
-  fi
-  #Solaris
-  if gdate -u -d "$1" +"%s" 2>/dev/null; then
-    return
-  fi
-  #Mac/BSD
-  if date -j -f "%b %d %T %Y %Z" "$1" +"%s" 2>/dev/null; then
+  if _httpdate2time "$(echo "$1" | tr -d '\r' | sed -e 's/  \([0-9]\) / 0\1 /' -e 's/^\([A-Za-z]*\) \([0-9]*\) \([0-9:]*\) \([0-9]*\) GMT$/Sun, \2 \1 \4 \3 GMT/')"; then
     return
   fi
   _err "Cannot parse _ssldate2time $1"
