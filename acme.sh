@@ -9326,6 +9326,7 @@ _send_notify() {
     _debug "Found $_n_hook_file for $_n_hook"
     if [ -z "$_n_hook_file" ]; then
       _err "Cannot find the hook file for $_n_hook"
+      _send_err=1
       continue
     fi
     if ! (

@@ -119,7 +119,7 @@ opsgenie_send() {
 }"
 
   if response=$(_post "$_data" "$_opsgenie_url" "" "" "application/json"); then
-    if ! _contains "$response" error; then
+    if _contains "$response" "\"result\""; then
       _info "opsgenie send success."
       return 0
     fi

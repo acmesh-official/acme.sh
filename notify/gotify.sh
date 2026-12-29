@@ -50,7 +50,7 @@ gotify_send() {
 
   response="$(_post "${_data}" "${GOTIFY_URL}/message" "" "POST" "application/json")"
 
-  if [ "$?" != "0" ]; then
+  if [ "$?" != "0" ] || ! _contains "$response" "\"id\""; then
     _err "Failed to send message"
     _err "$response"
     return 1
