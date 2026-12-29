@@ -104,7 +104,7 @@ opsgenie_send() {
   _subject_json=$(echo "$_subject" | _json_encode)
   _content_json=$(echo "$_content" | _json_encode)
   _subject_underscore=$(echo "$_subject" | sed 's/ /_/g')
-  _alias_json=$(echo "acme.sh-$(hostname)-$_subject_underscore-$(date +%Y%m%d)" | base64 --wrap=0 | _json_encode)
+  _alias_json=$(echo "acme.sh-$(hostname)-$_subject_underscore-$(date +%Y%m%d)" | _base64)
 
   _data="{
     \"message\": \"$_subject_json\",
