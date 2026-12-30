@@ -1,14 +1,12 @@
 #!/usr/bin/env sh
+# shellcheck disable=SC2154
 
 # Upload a certificate to Alibaba Cloud CAS and optionally update OSS CNAMEs.
-# Requires mktemp and curl or GNU Wget. Run: acme.sh --deploy -d example.com --deploy-hook ali_cas
+# Credentials are shared with dns_ali. Export Ali_Key and Ali_Secret once.
+# acme.sh --deploy -d example.com --deploy-hook ali_cas
 # Use exact OSS CNAMEs only. Separate multiple bindings with whitespace.
 # Unset restores saved targets on renewal. An explicit empty value disables OSS.
 # export ALIYUN_OSS_BINDINGS="bucket@oss-cn-hangzhou.aliyuncs.com:static.example.com"
-# Ali_Key and Ali_Secret are read-only. For renewals, supply both in the
-# scheduler environment or account.conf, or use the overrides below.
-# Optional per-domain override: Ali_CAS_Key and Ali_CAS_Secret.
-# Set both overrides to empty to restore shared credentials before OSS updates.
 # To replace a deleted certificate or verify changed credentials on a cache hit:
 # Ali_CAS_ForceUpload=1 acme.sh --deploy -d example.com --deploy-hook ali_cas
 #
@@ -17,7 +15,8 @@ ali_cas_deploy() (
   set +x
   set -f
   export LC_ALL=C
-  unset SAVED_ALIYUN_OSS_BINDINGS SAVED_Ali_CAS_Key SAVED_Ali_CAS_Secret SAVED_Ali_CAS_Certificate
+  umask 077
+  unset SAVED_ALIYUN_OSS_BINDINGS SAVED_Ali_CAS_Certificate
   _ali_cas_run "$1" "$2" "$5"
 )
 
@@ -26,100 +25,54 @@ _ali_cas_run() {
   _ckey="$2"
   _cfullchain="$3"
 
-  _ali_cas_credentials || return 1
+  if [ ! -s "$_ckey" ] || [ ! -s "$_cfullchain" ]; then
+    _err "Missing CAS private key or full chain"
+    return 1
+  fi
+
+  # As in ali_vod, keep request diagnostics but avoid tracing private key bytes.
+  _resethttp
+  export ACME_HTTP_NO_REDIRECTS=1
+  if [ "${DEBUG:-0}" -ge 2 ]; then
+    DEBUG=1
+  fi
+  if [ "${LOG_LEVEL:-0}" -ge 3 ]; then
+    LOG_LEVEL=2
+  fi
+  if [ "${SYS_LOG:-0}" -ge "$SYSLOG_LEVEL_DEBUG_3" ]; then
+    SYS_LOG=$SYSLOG_LEVEL_DEBUG_2
+  fi
+
+  dnsapi_ali="$(_findHook "$_cdomain" "$_SUB_FOLDER_DNSAPI" dns_ali)" || return 1
+  # shellcheck source=/dev/null
+  if [ -z "$dnsapi_ali" ] || ! . "$dnsapi_ali"; then
+    _err "Unable to load dns_ali.sh"
+    return 1
+  fi
+  _prepare_ali_credentials || return 1
+  # The shared helper can mask a failed write when clearing legacy keys.
+  if [ "$(_readaccountconf_mutable Ali_Key)" != "$Ali_Key" ] ||
+    [ "$(_readaccountconf_mutable Ali_Secret)" != "$Ali_Secret" ]; then
+    _err "Could not save Alibaba Cloud credentials for renewal"
+    return 1
+  fi
+
   if [ -z "${ALIYUN_OSS_BINDINGS+x}" ]; then
     _getdeployconf ALIYUN_OSS_BINDINGS
   fi
-  _pub=$("${ACME_OPENSSL_BIN:-openssl}" pkey -in "$_ckey" -passin pass: -pubout) || return 1
-  _leaf=$("${ACME_OPENSSL_BIN:-openssl}" x509 -in "$_cfullchain" -pubkey -noout) || return 1
-  [ "$_pub" = "$_leaf" ] || {
-    _err "Private key mismatch"
-    return 1
-  }
-
-  _ali_cas_init_http || return 1
+  HTTP_HEADER=$(_mktemp_secure "") || return 1
+  trap 'rm -f "$HTTP_HEADER"' EXIT
+  trap 'exit 1' HUP INT TERM
   _ali_cas_oss_preflight || return 1
   _ali_cas_ensure_certificate || return 1
-  # Persist validated targets and credentials before the first OSS write.
-  _ali_cas_save_config || return 1
+  # Retain the targets for renewal even if the first OSS write fails.
+  _ali_cas_store ALIYUN_OSS_BINDINGS "$_oss_targets" || return 1
   _ali_cas_oss_bind
 }
 
-# Select a complete pair from one source without changing shared credentials.
-_ali_cas_credentials() {
-  # Keep credentials local to this subshell, including environment overrides.
-  _cas_key=${Ali_Key:-}
-  _cas_secret=${Ali_Secret:-}
-  _override_key=${Ali_CAS_Key:-}
-  _override_secret=${Ali_CAS_Secret:-}
-  _override_set=${Ali_CAS_Key+x}${Ali_CAS_Secret+x}
-  unset Ali_Key Ali_Secret Ali_CAS_Key Ali_CAS_Secret SAVED_Ali_Key SAVED_Ali_Secret
-
-  _credentials_changed=
-  case "$_override_set" in
-  '')
-    _override_key=$(_readdomainconf SAVED_Ali_CAS_Key) || return 1
-    _override_secret=$(_readdomainconf SAVED_Ali_CAS_Secret) || return 1
-    ;;
-  xx)
-    if [ "$_override_key" != "$(_readdomainconf SAVED_Ali_CAS_Key)" ] ||
-      [ "$_override_secret" != "$(_readdomainconf SAVED_Ali_CAS_Secret)" ]; then
-      _credentials_changed=1
-    fi
-    ;;
-  *)
-    _err "Set or clear Ali_CAS_Key and Ali_CAS_Secret together"
-    return 1
-    ;;
-  esac
-
-  if [ -n "$_override_key$_override_secret" ]; then
-    _cas_key=$_override_key
-    _cas_secret=$_override_secret
-    _pair="Ali_CAS_Key and Ali_CAS_Secret"
-  else
-    _pair="Ali_Key and Ali_Secret"
-    if [ -z "$_cas_key$_cas_secret" ]; then
-      _cas_key=$(_readaccountconf_mutable Ali_Key)
-      _cas_secret=$(_readaccountconf_mutable Ali_Secret)
-    fi
-  fi
-  if [ -z "$_cas_key" ] || [ -z "$_cas_secret" ]; then
-    _err "Provide both $_pair"
-    return 1
-  fi
-  return 0
-}
-
-# Stage both credentials together so a failed second write cannot mix pairs.
-_ali_cas_save_config() (
-  if [ -z "$_credentials_changed" ]; then
-    _ali_cas_store ALIYUN_OSS_BINDINGS "$_oss_targets"
-    exit $?
-  fi
-
-  _original_conf=$DOMAIN_CONF
-  _original_text=$(cat "$_original_conf") || exit 1
-  DOMAIN_CONF=$(_mktemp_secure "") || exit 1
-  trap 'rm -f "$DOMAIN_CONF"' EXIT
-  trap 'exit 1' HUP INT TERM
-  printf '%s\n' "$_original_text" >"$DOMAIN_CONF" || exit 1
-  _ali_cas_store Ali_CAS_Key "$_override_key" || exit 1
-  _ali_cas_store Ali_CAS_Secret "$_override_secret" || exit 1
-  _ali_cas_store ALIYUN_OSS_BINDINGS "$_oss_targets" || exit 1
-  _updated_text=$(cat "$DOMAIN_CONF") || exit 1
-  if [ "$(cat "$_original_conf")" != "$_original_text" ] ||
-    ! _write_conf "$_original_conf" "$_updated_text"; then
-    _err "Could not update CAS settings. Check the domain configuration and retry."
-    exit 1
-  fi
-)
-
-# _setopt logs the saved line at debug level 3. Verify the actual saved value
-# because _savedeployconf also clears a legacy key after the write.
 _ali_cas_store() {
   if [ -n "$2" ]; then
-    DEBUG=0 LOG_LEVEL=0 SYS_LOG=0 _savedeployconf "$1" "$2" || return 1
+    _savedeployconf "$1" "$2" || return 1
   else
     _cleardeployconf "$1" || return 1
   fi
@@ -130,13 +83,8 @@ _ali_cas_store() {
   return 0
 }
 
-# _url_encode logs its hex input at debug level 3. Restrict only this subshell.
-_ali_cas_encode() (
-  DEBUG=0 LOG_LEVEL=0 SYS_LOG=0 _url_encode upper-hex
-)
-
 _ali_cas_sha() {
-  _digest sha256 hex | grep -E '^[a-f0-9]{64}$'
+  _digest sha256 hex | _ali_cas_check_hash
 }
 
 _ali_cas_hex() {
@@ -144,54 +92,18 @@ _ali_cas_hex() {
 }
 
 _ali_cas_mac() {
-  _hmac sha256 "$1" hex | grep -E '^[a-f0-9]{64}$'
+  _hmac sha256 "$1" hex | _ali_cas_check_hash
 }
 
-# Initialize once in the deploy subshell. Discard any inherited HTTP trace
-# and require verified TLS without redirects for the private key upload.
-_ali_cas_init_http() {
-  umask 077
-  _resethttp
-  export ACME_HTTP_NO_REDIRECTS=1
-  unset HTTPS_INSECURE
-  HTTP_HEADER=$(_mktemp_secure "") || {
-    _err "Cannot create secure HTTP header file"
-    return 1
-  }
-  trap 'rm -f "$HTTP_HEADER"' EXIT
-  trap 'exit 1' HUP INT TERM
-  DEBUG=0 _inithttp || return 1
-
-  # Disable client configuration only for the selected transport. curl
-  # requires -q as its first option. Preserve the core-generated arguments.
-  if [ "$_ACME_CURL" ] && [ "${ACME_USE_WGET:-0}" = 0 ]; then
-    case "$HTTP_HEADER" in
-    *[[:space:]]*)
-      _err "Use a TMPDIR without spaces for curl"
-      return 1
-      ;;
-    esac
-    _cas_client=${_ACME_CURL%% *}
-    case "$_cas_client" in
-    curl | */curl) _ACME_CURL="$_cas_client -q ${_ACME_CURL#* } --connect-timeout 10 --max-time 60" ;;
-    *)
-      _err "Unexpected curl command from _inithttp"
-      return 1
-      ;;
-    esac
-  elif [ "$_ACME_WGET" ]; then
-    _cas_client=wget
-    _ACME_WGET="$_ACME_WGET --no-config --timeout=60 --tries=1"
-  else
-    _err "Missing curl or GNU Wget"
-    return 1
-  fi
+_ali_cas_check_hash() {
+  _hex=$(_egrep_o '^[a-f0-9]*$') || return 1
+  [ "${#_hex}" = 64 ] || return 1
+  printf '%s' "$_hex"
 }
 
 _ali_cas_http() (
   # Never reuse an earlier success status if the next request fails.
   : >"$HTTP_HEADER" || exit 1
-  export DEBUG=0
   if [ "$1" = GET ]; then
     _data=$(_get "$2") || exit 1
   else
@@ -222,17 +134,12 @@ _ali_cas_http() (
 # Keep the account, region and chain digest together with the ID in one entry.
 _ali_cas_ensure_certificate() {
   _chain_hash=$(_ali_cas_sha <"$_cfullchain") || return 1
-  _scope_hash=$(printf '%s' "$_cas_key/cn-hangzhou/$_cdomain/$_chain_hash" | _ali_cas_sha) || return 1
+  _scope_hash=$(printf '%s' "$Ali_Key/cn-hangzhou/$_cdomain/$_chain_hash" | _ali_cas_sha) || return 1
   _upload_token=$_scope_hash
   if [ "${Ali_CAS_ForceUpload:-0}" = 1 ]; then
     # Both Name and ClientToken must change for an explicit new upload.
-    _upload_token=$("${ACME_OPENSSL_BIN:-openssl}" rand -hex 16) || return 1
+    _upload_token=$(_ali_nonce) || return 1
   elif _ali_cas_cached_id; then
-    # Only an authenticated OSS preflight has checked the new credentials.
-    if [ -n "$_credentials_changed" ] && [ -z "$_oss_plan" ]; then
-      _err "Cannot verify changed CAS credentials from cache. Retry once with Ali_CAS_ForceUpload=1."
-      return 1
-    fi
     _info "Reusing cached CAS certificate $_cas_cert_id"
     return 0
   fi
@@ -254,47 +161,25 @@ _ali_cas_cached_id() {
 
 _ali_cas_upload() (
   _name=$(printf '%s' "$_cdomain" | sed 's/\*/wildcard/g;s/[^a-zA-Z0-9]/_/g')
-  _cert=$(_ali_cas_encode <"$_cfullchain") || exit 1
-  _key=$(_ali_cas_encode <"$_ckey") || exit 1
+  _cert=$(_ali_urlencode_upper <"$_cfullchain") || exit 1
+  _key=$(_ali_urlencode_upper <"$_ckey") || exit 1
   [ -n "$_cert" ] && [ -n "$_key" ] || exit 1
-  _body=$(printf 'Name=%.33s-%.12s&ClientToken=%.32s' "$_name" "$_upload_token" "$_upload_token")
-  _body="$_body&Cert=$_cert&Key=$_key"
 
-  # ACS3 signs the form body hash. Preserve the blank lines in the canonical request.
-  _hash=$(printf '%s' "$_body" | _ali_cas_sha) || exit 1
-  _stamp=$(date -u +%Y-%m-%dT%H:%M:%SZ) || exit 1
-  _nonce=$("${ACME_OPENSSL_BIN:-openssl}" rand -hex 16) || exit 1
-  _names='content-type;host;x-acs-action;x-acs-content-sha256;x-acs-date;x-acs-signature-nonce;x-acs-version'
-  _type=application/x-www-form-urlencoded
-  _raw="POST
-/
-
-content-type:$_type
-host:cas.aliyuncs.com
-x-acs-action:UploadUserCertificate
-x-acs-content-sha256:$_hash
-x-acs-date:$_stamp
-x-acs-signature-nonce:$_nonce
-x-acs-version:2020-04-07
-
-$_names
-$_hash"
-  _rh=$(printf '%s' "$_raw" | _ali_cas_sha) || exit 1
-  _sig=$(printf 'ACS3-HMAC-SHA256\n%s' "$_rh" | _ali_cas_mac "$(printf '%s' "$_cas_secret" | _ali_cas_hex)") || exit 1
-  _H1="x-acs-action: UploadUserCertificate"
-  _H2="x-acs-content-sha256: $_hash"
-  _H3="x-acs-date: $_stamp"
-  _H4="x-acs-signature-nonce: $_nonce"
-  _H5="Authorization: ACS3-HMAC-SHA256 Credential=$_cas_key,SignedHeaders=$_names,Signature=$_sig"
-  # _post_file has five header slots. Append only fixed headers here,
-  # scoped to this upload so they cannot reach OSS.
-  _extra="--header x-acs-version:2020-04-07 --header Accept:application/json"
-  if [ "$_cas_client" = wget ]; then
-    _ACME_WGET="$_ACME_WGET $_extra"
-  else
-    _ACME_CURL="$_ACME_CURL $_extra"
-  fi
-  _response=$(_ali_cas_http POST https://cas.aliyuncs.com/ "$_body" "$_type") || exit 1
+  # RPC parameters must be in ASCII order. Keep the signature in the POST body.
+  _nonce=$(_ali_nonce) || exit 1
+  _query="AccessKeyId=$Ali_Key&Action=UploadUserCertificate&Cert=$_cert"
+  _query="$_query&$(printf 'ClientToken=%.32s' "$_upload_token")&Format=JSON&Key=$_key"
+  _query="$_query&$(printf 'Name=%.33s-%.12s' "$_name" "$_upload_token")"
+  _query="$_query&SignatureMethod=HMAC-SHA1&SignatureNonce=$_nonce"
+  _query="$_query&SignatureVersion=1.0&Timestamp=$(_ali_timestamp)&Version=2020-04-07"
+  _secret=$(printf '%s&' "$Ali_Secret" | _ali_cas_hex)
+  _sts="POST&%2F&$(printf '%s' "$_query" | _ali_urlencode_upper)"
+  _signature=$(printf '%s' "$_sts" |
+    _hmac sha1 "$_secret" | _base64)
+  [ "$_signature" ] || exit 1
+  _signature=$(printf '%s' "$_signature" | _ali_urlencode_upper) || exit 1
+  unset _H1 _H2 _H3 _H4 _H5
+  _response=$(_ali_cas_http POST https://cas.aliyuncs.com/ "$_query&Signature=$_signature" application/x-www-form-urlencoded) || exit 1
   if ! printf '%s\n' "$_response" | _normalizeJson | _ali_cas_cert_id; then
     _err "Invalid UploadUserCertificate response" >&2
     exit 1
@@ -306,22 +191,22 @@ _ali_cas_cert_id() {
   awk '
     { s=$0 }
     END {
-      if (s !~ /^[[:space:]]*\{/) exit 1
-      sub(/^[[:space:]]*\{[[:space:]]*/, "", s)
-      while (match(s, /^"[^"\\]+"[[:space:]]*:[[:space:]]*("([^"\\]|\\.)*"|[0-9]+|true|false|null)/)) {
+      if (s !~ /^[ \t]*\{/) exit 1
+      sub(/^[ \t]*\{[ \t]*/, "", s)
+      while (match(s, /^"[^"\\]+"[ \t]*:[ \t]*("([^"\\]|\\.)*"|[0-9]+|true|false|null)/)) {
         field=substr(s,1,RLENGTH)
         s=substr(s,RLENGTH+1)
         if (field ~ /^"Code"/) exit 1
         if (field ~ /^"RequestId":"[^"]+"$/) request=1
         if (field ~ /^"CertId"/) {
           if (id!="") exit 1
-          sub(/^[^:]+:[[:space:]]*/, "", field)
+          sub(/^[^:]+:[ \t]*/, "", field)
           if (field ~ /^"[1-9][0-9]*"$/) field=substr(field,2,length(field)-2)
           if (field !~ /^[1-9][0-9]*$/) exit 1
           id=field
         }
-        if (s ~ /^[[:space:]]*}[[:space:]]*$/ && request && id!="") { print id; exit 0 }
-        if (!sub(/^[[:space:]]*,[[:space:]]*/, "", s)) exit 1
+        if (s ~ /^[ \t]*}[ \t]*$/ && request && id!="") { print id; exit 0 }
+        if (!sub(/^[ \t]*,[ \t]*/, "", s)) exit 1
       }
       exit 1
     }'
@@ -332,10 +217,10 @@ _ali_cas_oss_preflight() {
   _oss_plan=
   _oss_seen=
   _oss_targets=
-  _bindings=$(printf '%s' "$ALIYUN_OSS_BINDINGS" | tr '[:space:]' ' ') || return 1
+  _bindings=$(printf '%s' "$ALIYUN_OSS_BINDINGS" | tr '\r\n\t\013\014' ' ') || return 1
   for _item in $_bindings; do
     _ali_cas_oss_parse "$_item" || return 1
-    _item=$(printf "%s" "$_item" | tr "[:upper:]" "[:lower:]") || return 1
+    _item=$(printf "%s" "$_item" | _lower_case) || return 1
     # Public and internal endpoints share a CNAME. Keep the first endpoint.
     _binding_id="$_oss_bucket@$_oss_region:${_item#*:}"
     case " $_oss_seen " in *" $_binding_id "*) continue ;; esac
@@ -380,11 +265,8 @@ _ali_cas_oss_bind() {
 }
 
 _ali_cas_oss_parse() {
-  printf '%s\n' "$1" | grep -Eq '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]@oss-[a-z0-9-]+\.aliyuncs\.com:[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$' ||
-    {
-      _err "Expected bucket@oss-REGION.aliyuncs.com:exact.domain"
-      return 1
-    }
+  # Keep the expression compatible with both egrep and the sed fallback.
+  _target=$(printf '%s\n' "$1" | _egrep_o '^[a-z0-9][a-z0-9-][a-z0-9-]*[a-z0-9]@oss-[a-z0-9-][a-z0-9-]*[.]aliyuncs[.]com:[A-Za-z0-9-][A-Za-z0-9.-]*[.][A-Za-z0-9-][A-Za-z0-9-]*$') || _target=
   _oss_bucket=${1%%@*}
   _oss_endpoint=${1#*@}
   _oss_endpoint=${_oss_endpoint%%:*}
@@ -392,55 +274,64 @@ _ali_cas_oss_parse() {
   _oss_region=${_oss_region%.aliyuncs.com}
   _oss_region=${_oss_region%-internal}
   _oss_domain=${1#*:}
+  case "$_oss_domain" in
+  -* | *- | *..* | *.-* | *-.*) _target= ;;
+  esac
+  case "$_oss_region" in
+  '' | -* | *-) _target= ;;
+  esac
+  if [ -z "$_target" ] || [ "${#_oss_bucket}" -gt 63 ]; then
+    _err "Expected bucket@oss-REGION.aliyuncs.com:exact.domain"
+    return 1
+  fi
 }
 
 _ali_cas_oss_previous() {
-  # Only a complete, unambiguous CNAME without Certificate permits Force.
-  awk -v domain="$1" '
-    BEGIN { RS="<"; FS=">" }
-    function fail() { bad=1; exit 1 }
-    NR==1 && $0 ~ /^[[:space:]]*$/ { next }
-    !root && $1 ~ /^\?xml[[:space:]].*\?$/ { next }
-    {
-      if (NF!=2) fail()
-      tag=$1
-      if (tag ~ /^\//) {
-        if (!depth || substr(tag,2)!=stack[depth]) fail()
-        if (tag=="/Cname") {
-          if (domains!=1) fail()
-          if (tolower(name)==tolower(domain)) {
-            if (++found>1 || certs!=ids || ids>1) fail()
-            previous=id
-          }
-        }
-        depth--
-        next
-      }
-      if (!depth) {
-        if (root++ || tag !~ /^ListCnameResult([[:space:]]+xmlns="[^"]+")?$/) fail()
-        tag="ListCnameResult"
-      }
-      if (tag !~ /^[A-Za-z_][A-Za-z0-9_.-]*$/) fail()
-      parent=stack[depth]
-      if (tag=="Cname") {
-        if (parent!="ListCnameResult") fail()
-        domains=certs=ids=0
-        name=id=""
-      } else if (tag=="Domain") {
-        if (parent!="Cname") fail()
-        domains++
-        name=$2
-      } else if (tag=="Certificate") {
-        if (parent!="Cname") fail()
-        certs++
-      } else if (tag=="CertId") {
-        if (parent!="Certificate" || $2 !~ /^[a-zA-Z0-9_-]+$/) fail()
-        ids++
-        id=$2
-      }
-      stack[++depth]=tag
-    }
-    END {if (bad || depth || root!=1 || found!=1) exit 1; print previous}'
+  # Only a complete ListCname response may authorize a first binding with Force.
+  _xml=$(tr '\r\n\t' ' ') || return 1
+  _xml=$(printf '%s\n' "$_xml" | sed '
+    s/^ *//;s/^<?xml [^>]*?> *//;s/ *$//;s/> *</></g
+    s|<IsWildCard> *\([a-z]*\) *</IsWildCard>|<IsWildCard>\1</IsWildCard>|g
+    s/^<ListCnameResult xmlns="[^"]*">/<ListCnameResult>/
+  ') || return 1
+  case "$_xml" in
+  '<ListCnameResult>'*'</ListCnameResult>') ;;
+  *) return 1 ;;
+  esac
+
+  # Strip complete leaf elements, then the two containers in the OSS schema.
+  _rest=$(printf '%s\n' "$_xml" | sed '
+    s|<\([A-Za-z][A-Za-z0-9_]*\)>[^<]*</\1>||g
+    s|<Certificate></Certificate>||g
+    s|<Cname></Cname>||g
+  ') || return 1
+  [ "$_rest" = '<ListCnameResult></ListCnameResult>' ] || return 1
+
+  _domain_pattern=$(printf '%s' "$1" | sed 's/[.]/[.]/g')
+  _cname=$(printf '%s\n' "$_xml" | sed 's/<Cname>/\
+&/g' | grep -i "<Domain>$_domain_pattern</Domain>.*</Cname>" |
+    grep -v '<IsWildCard>true</IsWildCard>') || return 1
+  case "$_cname" in
+  *'<Cname>'*'<Cname>'* | *'<Domain>'*'<Domain>'* | *'<IsWildCard>'*'<IsWildCard>'*) return 1 ;;
+  '<Cname>'*'</Cname>'*) ;;
+  *) return 1 ;;
+  esac
+  _cname=${_cname%%</Cname>*}
+  case "$_cname" in
+  *'<IsWildCard>false</IsWildCard>'*) ;;
+  *'<IsWildCard>'*) return 1 ;;
+  esac
+  case "$_cname" in
+  *'<Certificate>'*'<Certificate>'* | *'<CertId>'*'<CertId>'*) return 1 ;;
+  *'<Certificate>'*'<CertId>'*'</CertId>'*'</Certificate>'*)
+    _id=$(printf '%s\n' "$_cname" | sed -n 's|.*<CertId>\([^<]*\)</CertId>.*|\1|p')
+    case "$_id" in
+    '' | *[!a-zA-Z0-9_-]*) return 1 ;;
+    esac
+    printf '%s' "$_id"
+    ;;
+  *'<Certificate>'* | *'<CertId>'*) return 1 ;;
+  esac
 }
 
 # OSS V4 derives the signing key from the date and bucket region.
@@ -466,14 +357,14 @@ x-oss-date:$_stamp
 
 UNSIGNED-PAYLOAD"
   _rh=$(printf '%s' "$_raw" | _ali_cas_sha) || exit 1
-  _key=$(printf 'aliyun_v4%s' "$_cas_secret" | _ali_cas_hex)
+  _key=$(printf 'aliyun_v4%s' "$Ali_Secret" | _ali_cas_hex)
   for _part in "$_day" "$_oss_region" oss aliyun_v4_request; do
     _key=$(printf '%s' "$_part" | _ali_cas_mac "$_key") || exit 1
   done
   _sig=$(printf 'OSS4-HMAC-SHA256\n%s\n%s\n%s' "$_stamp" "$_scope" "$_rh" | _ali_cas_mac "$_key") || exit 1
   _H1="x-oss-date: $_stamp"
   _H2="x-oss-content-sha256: UNSIGNED-PAYLOAD"
-  _H3="Authorization: OSS4-HMAC-SHA256 Credential=$_cas_key/$_scope,Signature=$_sig"
+  _H3="Authorization: OSS4-HMAC-SHA256 Credential=$Ali_Key/$_scope,Signature=$_sig"
   _H4=
   _H5=
   _ali_cas_http "$_method" "https://$_oss_bucket.$_oss_endpoint/?$_query" "$_payload" application/xml
