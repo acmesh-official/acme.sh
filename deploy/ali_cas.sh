@@ -64,9 +64,9 @@ _ali_cas_run() {
   trap 'rm -f "$HTTP_HEADER"' EXIT
   trap 'exit 1' HUP INT TERM
   _ali_cas_oss_preflight || return 1
-  _ali_cas_ensure_certificate || return 1
-  # Retain the targets for renewal even if the first OSS write fails.
+  # Keep validated targets for renewal even if the first upload fails.
   _ali_cas_store ALIYUN_OSS_BINDINGS "$_oss_targets" || return 1
+  _ali_cas_ensure_certificate || return 1
   _ali_cas_oss_bind
 }
 
@@ -96,7 +96,7 @@ _ali_cas_mac() {
 }
 
 _ali_cas_check_hash() {
-  _hex=$(_egrep_o '^[a-f0-9]*$') || return 1
+  _hex=$(grep '^[a-f0-9]*$') || return 1
   [ "${#_hex}" = 64 ] || return 1
   printf '%s' "$_hex"
 }
@@ -116,15 +116,15 @@ _ali_cas_http() (
     printf '%s' "$3" >"$_bodyfile" || exit 1
     _data=$(_post_file "$_bodyfile" "$2" "" POST "$4") || exit 1
   fi
-  _status=$(awk '/^HTTP\// {sub(/\r$/, ""); code=$2} END {print code}' "$HTTP_HEADER")
+  _status=$(tr -s '\r\t ' ' ' <"$HTTP_HEADER" | sed -n '/^HTTP\//p' | sed -n '$p' | cut -d ' ' -f 2)
   case "$_status" in
   2[0-9][0-9]) printf '%s' "$_data" ;;
   *)
-    _code=$(printf '%s\n' "$_data" | _normalizeJson | _egrep_o '"(Code|RequestId)":"[a-zA-Z0-9._-]+"' | cut -d '"' -f 4 | tr '\n' ' ')
+    _code=$(printf '%s\n' "$_data" | _egrep_o '"Code": *"[^"]*"' | cut -d '"' -f 4)
     if [ -z "$_code" ]; then
-      _code=$(printf '%s' "$_data" | sed -n 's/.*<Code>\([^<]*\)<\/Code>.*/\1/p')
+      _code=$(printf '%s\n' "$_data" | sed -n 's/.*<Code>\([^<]*\)<\/Code>.*/\1/p')
     fi
-    _err "Aliyun HTTP $_status $(printf '%s' "$_code" | tr -cd 'A-Za-z0-9._ -' | cut -c1-120)" >&2
+    _err "Aliyun HTTP $_status $(printf '%s' "$_code" | tr -cd 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._ -' | cut -c1-120)" >&2
     exit 1
     ;;
   esac
@@ -160,7 +160,7 @@ _ali_cas_cached_id() {
 }
 
 _ali_cas_upload() (
-  _name=$(printf '%s' "$_cdomain" | sed 's/\*/wildcard/g;s/[^a-zA-Z0-9]/_/g')
+  _name=$(printf '%s\n' "$_cdomain" | sed 's/\*/wildcard/g;s/[^a-zA-Z0-9]/_/g')
   _cert=$(_ali_urlencode_upper <"$_cfullchain") || exit 1
   _key=$(_ali_urlencode_upper <"$_ckey") || exit 1
   [ -n "$_cert" ] && [ -n "$_key" ] || exit 1
@@ -180,7 +180,7 @@ _ali_cas_upload() (
   _signature=$(printf '%s' "$_signature" | _ali_urlencode_upper) || exit 1
   unset _H1 _H2 _H3 _H4 _H5
   _response=$(_ali_cas_http POST https://cas.aliyuncs.com/ "$_query&Signature=$_signature" application/x-www-form-urlencoded) || exit 1
-  if ! printf '%s\n' "$_response" | _normalizeJson | _ali_cas_cert_id; then
+  if ! printf '%s\n' "$_response" | _ali_cas_cert_id; then
     _err "Invalid UploadUserCertificate response" >&2
     exit 1
   fi
@@ -188,28 +188,36 @@ _ali_cas_upload() (
 
 # Only accept a single positive CertId in the flat upload response.
 _ali_cas_cert_id() {
-  awk '
-    { s=$0 }
-    END {
-      if (s !~ /^[ \t]*\{/) exit 1
-      sub(/^[ \t]*\{[ \t]*/, "", s)
-      while (match(s, /^"[^"\\]+"[ \t]*:[ \t]*("([^"\\]|\\.)*"|[0-9]+|true|false|null)/)) {
-        field=substr(s,1,RLENGTH)
-        s=substr(s,RLENGTH+1)
-        if (field ~ /^"Code"/) exit 1
-        if (field ~ /^"RequestId":"[^"]+"$/) request=1
-        if (field ~ /^"CertId"/) {
-          if (id!="") exit 1
-          sub(/^[^:]+:[ \t]*/, "", field)
-          if (field ~ /^"[1-9][0-9]*"$/) field=substr(field,2,length(field)-2)
-          if (field !~ /^[1-9][0-9]*$/) exit 1
-          id=field
-        }
-        if (s ~ /^[ \t]*}[ \t]*$/ && request && id!="") { print id; exit 0 }
-        if (!sub(/^[ \t]*,[ \t]*/, "", s)) exit 1
-      }
-      exit 1
-    }'
+  _json=$(_normalizeJson) || return 1
+  # Mask JSON escapes before splitting fields. A masked ID still fails the digit check.
+  _json=$(printf '%s\n' "$_json" | tr '\t' ' ' | sed -n '
+    s|\\["\\/bfnrt]|_|g
+    s|\\u[0-9a-fA-F]\{4\}|_|g
+    s/^ *{ *\(.*\)} *$/\1,/p
+  ')
+  _id=
+  _request=
+  while [ -n "$_json" ]; do
+    # Consume a whole field so embedded commas cannot introduce another ID.
+    _field=$(printf '%s\n' "$_json" | sed -n '
+      s/^\( *"[^"\\][^"\\]*" *: *"[^"\\]*" *,\).*/\1/p
+      t
+      s/^\( *"[^"\\][^"\\]*" *: *[0-9][0-9]* *,\).*/\1/p
+    ')
+    [ -n "$_field" ] || return 1
+    _json=${_json#"$_field"}
+    _field=$(printf '%s\n' "$_field" | sed 's/^ *//;s/" *: */":/;s/ *,$//')
+    case "$_field" in
+    '"Code":'*) return 1 ;;
+    '"RequestId":"'?*'"') _request=1 ;;
+    '"CertId":'*)
+      [ -z "$_id" ] || return 1
+      _id=$(printf '%s\n' "$_field" | sed 's/^"CertId"://;s/^"\(.*\)"$/\1/' | grep '^[1-9][0-9]*$') || return 1
+      ;;
+    esac
+  done
+  [ "$_request" ] && [ "$_id" ] || return 1
+  printf '%s' "$_id"
 }
 
 # Read every CNAME before uploading. Each plan entry ends in /previous-id.
@@ -217,7 +225,7 @@ _ali_cas_oss_preflight() {
   _oss_plan=
   _oss_seen=
   _oss_targets=
-  _bindings=$(printf '%s' "$ALIYUN_OSS_BINDINGS" | tr '\r\n\t\013\014' ' ') || return 1
+  _bindings=$(printf '%s' "$ALIYUN_OSS_BINDINGS" | tr '\r\n\t\013\014' '     ') || return 1
   for _item in $_bindings; do
     _ali_cas_oss_parse "$_item" || return 1
     _item=$(printf "%s" "$_item" | _lower_case) || return 1
@@ -265,8 +273,7 @@ _ali_cas_oss_bind() {
 }
 
 _ali_cas_oss_parse() {
-  # Keep the expression compatible with both egrep and the sed fallback.
-  _target=$(printf '%s\n' "$1" | _egrep_o '^[a-z0-9][a-z0-9-][a-z0-9-]*[a-z0-9]@oss-[a-z0-9-][a-z0-9-]*[.]aliyuncs[.]com:[A-Za-z0-9-][A-Za-z0-9.-]*[.][A-Za-z0-9-][A-Za-z0-9-]*$') || _target=
+  _target=$(printf '%s\n' "$1" | grep '^[a-z0-9][a-z0-9-][a-z0-9-]*[a-z0-9]@oss-[a-z0-9-][a-z0-9-]*[.]aliyuncs[.]com:[A-Za-z0-9-][A-Za-z0-9.-]*[.][A-Za-z0-9-][A-Za-z0-9-]*$') || _target=
   _oss_bucket=${1%%@*}
   _oss_endpoint=${1#*@}
   _oss_endpoint=${_oss_endpoint%%:*}
@@ -287,50 +294,35 @@ _ali_cas_oss_parse() {
 }
 
 _ali_cas_oss_previous() {
-  # Only a complete ListCname response may authorize a first binding with Force.
-  _xml=$(tr '\r\n\t' ' ') || return 1
-  _xml=$(printf '%s\n' "$_xml" | sed '
-    s/^ *//;s/^<?xml [^>]*?> *//;s/ *$//;s/> *</></g
-    s|<IsWildCard> *\([a-z]*\) *</IsWildCard>|<IsWildCard>\1</IsWildCard>|g
-    s/^<ListCnameResult xmlns="[^"]*">/<ListCnameResult>/
-  ') || return 1
+  _xml=$(tr '\r\n\t' '   ') || return 1
   case "$_xml" in
-  '<ListCnameResult>'*'</ListCnameResult>') ;;
+  *'<ListCnameResult'*'>'*'</ListCnameResult>'*) ;;
   *) return 1 ;;
   esac
-
-  # Strip complete leaf elements, then the two containers in the OSS schema.
-  _rest=$(printf '%s\n' "$_xml" | sed '
-    s|<\([A-Za-z][A-Za-z0-9_]*\)>[^<]*</\1>||g
-    s|<Certificate></Certificate>||g
-    s|<Cname></Cname>||g
-  ') || return 1
-  [ "$_rest" = '<ListCnameResult></ListCnameResult>' ] || return 1
-
-  _domain_pattern=$(printf '%s' "$1" | sed 's/[.]/[.]/g')
-  _cname=$(printf '%s\n' "$_xml" | sed 's/<Cname>/\
-&/g' | grep -i "<Domain>$_domain_pattern</Domain>.*</Cname>" |
+  _domain_pattern=$(printf '%s\n' "$1" | sed 's/[.]/[.]/g')
+  _cname=$(printf '%s\n' "$_xml" | sed '
+    s/IsWildcard/IsWildCard/g
+    s|<IsWildCard> *\([a-z]*\) *</IsWildCard>|<IsWildCard>\1</IsWildCard>|g
+    s/<Cname>/\
+&/g
+    s|> *</Cname>|></Cname>|g
+    s|</Cname>|&\
+|g' | grep -i "^<Cname>.*<Domain>$_domain_pattern</Domain>.*</Cname>$" |
     grep -v '<IsWildCard>true</IsWildCard>') || return 1
+
+  # Only an unambiguous CNAME without certificate data may use Force.
   case "$_cname" in
   *'<Cname>'*'<Cname>'* | *'<Domain>'*'<Domain>'* | *'<IsWildCard>'*'<IsWildCard>'*) return 1 ;;
-  '<Cname>'*'</Cname>'*) ;;
+  *'></Cname>') ;;
   *) return 1 ;;
   esac
-  _cname=${_cname%%</Cname>*}
+  _cname=$(printf '%s\n' "$_cname" | sed 's|<IsWildCard>false</IsWildCard>||') || return 1
   case "$_cname" in
-  *'<IsWildCard>false</IsWildCard>'*) ;;
-  *'<IsWildCard>'*) return 1 ;;
-  esac
-  case "$_cname" in
-  *'<Certificate>'*'<Certificate>'* | *'<CertId>'*'<CertId>'*) return 1 ;;
+  *'<IsWildCard'* | *'<CertId'*'<CertId'* | *'<Certificate>'*'<Certificate>'*) return 1 ;;
   *'<Certificate>'*'<CertId>'*'</CertId>'*'</Certificate>'*)
-    _id=$(printf '%s\n' "$_cname" | sed -n 's|.*<CertId>\([^<]*\)</CertId>.*|\1|p')
-    case "$_id" in
-    '' | *[!a-zA-Z0-9_-]*) return 1 ;;
-    esac
-    printf '%s' "$_id"
+    printf '%s\n' "$_cname" | sed -n 's|.*<CertId>\([^<]*\)</CertId>.*|\1|p' | grep '^[a-zA-Z0-9_-][a-zA-Z0-9_-]*$'
     ;;
-  *'<Certificate>'* | *'<CertId>'*) return 1 ;;
+  *'<Certificate>'* | *'<Certificate/'* | *'<Certificate '* | *':Certificate/'* | *'<CertId'* | *'</Certificate>'*) return 1 ;;
   esac
 }
 
