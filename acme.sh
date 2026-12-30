@@ -4118,7 +4118,7 @@ _apachePath() {
   if [ "$APACHE_HTTPD_CONF" ]; then
     _saveaccountconf APACHE_HTTPD_CONF "$APACHE_HTTPD_CONF"
     httpdconf="$APACHE_HTTPD_CONF"
-    httpdconfname="$(basename "$httpdconfname")"
+    httpdconfname="$(basename "$httpdconf")"
   else
     httpdconfname="$($_APACHECTL -V | grep SERVER_CONFIG_FILE= | cut -d = -f 2 | tr -d '"')"
     _debug httpdconfname "$httpdconfname"
@@ -4161,7 +4161,10 @@ _restoreApache() {
     return 0
   fi
 
-  cat "$APACHE_CONF_BACKUP_DIR/$httpdconfname" >"$httpdconf"
+  if ! cat "$APACHE_CONF_BACKUP_DIR/$httpdconfname" >"$httpdconf"; then
+    _err "Cannot write $httpdconf, the backup is kept in $APACHE_CONF_BACKUP_DIR/$httpdconfname"
+    return 1
+  fi
   _debug "Restored: $httpdconf."
   if ! $_APACHECTL -t; then
     _err "Sorry, there's been an error restoring the Apache config. Please ask for support on $PROJECT."
@@ -4196,6 +4199,8 @@ _setApache() {
     _err "This might be an $PROJECT_NAME bug, please open an issue on $PROJECT"
     return 1
   fi
+  #from here on _restoreApache has a backup to restore
+  usingApache="1"
   _info "Config file $httpdconf has been backed up to $APACHE_CONF_BACKUP_DIR/$httpdconfname"
   _info "In case an error causes it to not be restored automatically, you can restore it yourself."
   _info "You do not need to do anything on success, as the backup file will automatically be deleted."
@@ -4247,7 +4252,6 @@ Allow from all
     _restoreApache
     return 1
   fi
-  usingApache="1"
   return 0
 }
 
