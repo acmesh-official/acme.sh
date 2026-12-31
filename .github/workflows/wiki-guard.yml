@@ -7,6 +7,9 @@ name: Wiki Guard
 #  - Only the maintainer and write-access members may edit the Blacklist
 #    wiki page. Anyone else touching it gets blacklisted and the page
 #    reverted.
+#  - Only the maintainer and write-access members may edit the page footer
+#    (_Footer). It shows on every wiki page, so any edit by anyone else is
+#    spam: they get blacklisted and the footer reverted.
 #  - Any wiki change made by a blacklisted identity is reverted.
 # A "good" revision is one authored by the maintainer, by this bot, or by
 # a non-blacklisted user -- restoring from the deleted commit's parent is
@@ -71,11 +74,17 @@ jobs:
           cd wiki
           git config core.quotePath false
 
-          # Any author email under this domain is the maintainer.
+          # Any author email under this domain is the maintainer, and so is
+          # the GitHub noreply address of this login. Without the latter a
+          # failed writers lookup would ban the maintainer.
           OWNER_DOMAIN="neilpang.com"
+          OWNER_LOGIN="neilpang"
           # Our own enforcement commits.
           BOT_EMAIL="41898282+github-actions[bot]@users.noreply.github.com"
           BL_PAGE="Blacklist.md"
+          # The page footer: _Footer_.md (the one in use) or _Footer.md, with
+          # any markup extension, in any directory.
+          FOOTER_PAGES=(":(icase,glob)**/_footer.*" ":(icase,glob)**/_footer_.*")
           # Rolling window; the cron runs every 10 minutes, so 7 days gives
           # ample overlap without re-judging old changes the maintainer
           # already accepted.
@@ -87,6 +96,10 @@ jobs:
           is_owner() {
             case "$1" in
               *@"$OWNER_DOMAIN") return 0 ;;
+              *@users.noreply.github.com)
+                [ "$(identity_of "$1")" = "$OWNER_LOGIN" ]
+                return
+                ;;
             esac
             return 1
           }
@@ -169,10 +182,10 @@ jobs:
               echo "# Blacklist"
               echo ""
               echo "Users listed below violated the wiki rules (deleted or renamed"
-              echo "pages, or tampered with this page). Their new issues and pull"
-              echo "requests are closed on sight and their wiki edits are reverted"
-              echo "automatically. Only the maintainer and write-access members"
-              echo "may edit this page."
+              echo "pages, edited the page footer, or tampered with this page). Their"
+              echo "new issues and pull requests are closed on sight and their wiki"
+              echo "edits are reverted automatically. Only the maintainer and"
+              echo "write-access members may edit this page."
               echo ""
               echo "To pardon a user while their violation is still inside the"
               echo "scan window, replace their entry with: pardon: username"
@@ -212,6 +225,17 @@ jobs:
             fi
             an="$(git show -s --format=%an "$c")"
             bl_add "$(identity_of "$ae")" "tampered with \`$BL_PAGE\` in $c ($an <$ae>)"
+          done
+
+          # ---- 3b. Blacklist everyone else who touched the page footer.
+          # The revert of their edit falls out of steps 4 and 5.
+          for c in $(git log --since="$WINDOW" --format=%H --no-renames -- "${FOOTER_PAGES[@]}"); do
+            ae="$(author_email "$c")"
+            if is_trusted "$ae"; then
+              continue
+            fi
+            an="$(git show -s --format=%an "$c")"
+            bl_add "$(identity_of "$ae")" "spammed the page footer in $c ($an <$ae>)"
           done
 
           sort -u ../bl_new.txt > ../bl_new_u.txt
