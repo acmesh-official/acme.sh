@@ -3781,15 +3781,31 @@ _initAPI() {
   _request_retry_times=0
   while [ -z "$ACME_NEW_ACCOUNT" ] && [ "${_request_retry_times}" -lt "$MAX_API_RETRY_TIMES" ]; do
     _request_retry_times=$(_math "$_request_retry_times" + 1)
-    response=$(_get "$_api_server" "" 10)
-    if [ "$?" != "0" ]; then
-      _debug2 "response" "$response"
-      _info "Cannot init API for: $_api_server."
-      _info "Sleeping for $_sleep_retry_sec seconds and retrying."
-      _sleep "$_sleep_retry_sec"
-      continue
+    #renewAll keeps the directories it read in a file, one line per CA:
+    #"url base64-of-directory", so that the next cert of a CA does not fetch
+    #it again
+    _dir_cached=""
+    if [ "$_ACME_DIRECTORY_CACHE" ] && [ -s "$_ACME_DIRECTORY_CACHE" ]; then
+      while IFS=' ' read -r _dc_url _dc_dir; do
+        if [ "$_dc_url" = "$_api_server" ]; then
+          _debug "Using the directory read earlier in this run"
+          response="$(printf '%s' "$_dc_dir" | _dbase64)"
+          _dir_cached=1
+          break
+        fi
+      done <"$_ACME_DIRECTORY_CACHE"
     fi
-    response=$(echo "$response" | _json_decode)
+    if [ -z "$_dir_cached" ]; then
+      response=$(_get "$_api_server" "" 10)
+      if [ "$?" != "0" ]; then
+        _debug2 "response" "$response"
+        _info "Cannot init API for: $_api_server."
+        _info "Sleeping for $_sleep_retry_sec seconds and retrying."
+        _sleep "$_sleep_retry_sec"
+        continue
+      fi
+      response=$(echo "$response" | _json_decode)
+    fi
     _debug2 "response" "$response"
 
     ACME_KEY_CHANGE=$(echo "$response" | _egrep_o 'keyChange" *: *"[^"]*"' | cut -d '"' -f 3)
@@ -3825,7 +3841,16 @@ _initAPI() {
     _debug "ACME_NEW_NONCE" "$ACME_NEW_NONCE"
     _debug "ACME_RENEWAL_INFO" "$ACME_RENEWAL_INFO"
     if [ "$ACME_NEW_ACCOUNT" ] && [ "$ACME_NEW_ORDER" ]; then
+      if [ "$_ACME_DIRECTORY_CACHE" ] && [ -z "$_dir_cached" ]; then
+        printf '%s %s\n' "$_api_server" "$(printf '%s' "$response" | _base64)" >>"$_ACME_DIRECTORY_CACHE"
+      fi
       return 0
+    fi
+    if [ "$_dir_cached" ]; then
+      #not usable: read the directory from the CA instead, right away
+      rm -f "$_ACME_DIRECTORY_CACHE"
+      _clearAPI
+      continue
     fi
     _info "Sleeping for $_sleep_retry_sec seconds and retrying."
     _sleep "$_sleep_retry_sec"
@@ -7541,6 +7566,12 @@ renew() {
     return $RENEW_SKIP
   fi
 
+  #a due cert reads the directory from the CA: issue() must stop
+  #before the pre-hook when the CA is down
+  _ACME_DIRECTORY_CACHE=""
+  if [ "$_dir_cached" ]; then
+    _clearAPI
+  fi
   _ACME_IS_RENEW="1"
   Le_ReloadCmd="$(_readdomainconf Le_ReloadCmd)"
   Le_PreHook="$(_readdomainconf Le_PreHook)"
@@ -7627,6 +7658,9 @@ renewAll() {
     _err "$CERT_HOME is not a directory, please check your configuration."
     return 1
   fi
+  #each cert is renewed in a subshell: the CA directories read for one cert
+  #are passed on to the next ones in a file (see _initAPI)
+  _ACME_DIRECTORY_CACHE="$(_mktemp)"
   for di in "${CERT_HOME}"/*.* "${CERT_HOME}"/*:*; do
     _debug di "$di"
     if ! [ -d "$di" ]; then
@@ -7717,6 +7751,8 @@ renewAll() {
       fi
     fi
   done
+  rm -f "$_ACME_DIRECTORY_CACHE"
+  _ACME_DIRECTORY_CACHE=""
   _debug _error_level "$_error_level"
   _debug _set_level "$_set_level"
   if [ $_error_level -le $_set_level ]; then
