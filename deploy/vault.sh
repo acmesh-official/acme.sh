@@ -14,6 +14,17 @@
 # additionally, you need to ensure that VAULT_TOKEN is avialable
 # to access the vault server
 
+# The API only answers 2xx when it did what was asked. A proxy or a wrong
+# address can answer with an error that has no "errors" field.
+_vault_status_ok() {
+  _code="$(grep "^ *HTTP" "$HTTP_HEADER" | _tail_n 1 | sed "s/^ *//" | cut -d " " -f 2 | tr -d "\r\n")"
+  if _startswith "$_code" "2"; then
+    return 0
+  fi
+  _err "Vault request failed with HTTP status $_code: $_response"
+  return 1
+}
+
 #returns 0 means success, otherwise error.
 
 ######## Public functions #####################
@@ -85,6 +96,9 @@ vault_deploy() {
       _err "Failed to renew the Vault token"
       return 1
     fi
+    if ! _vault_status_ok; then
+      return 1
+    fi
     if echo "$_response" | grep -q '"errors":\['; then
       _err "Failed to renew the Vault token: $_response"
       return 1
@@ -97,14 +111,14 @@ vault_deploy() {
     _info "Writing certificate and key to $URL in Fabio mode"
     if [ -n "$VAULT_KV_V2" ]; then
       _response=$(_post "{ \"data\": {\"cert\": \"$_cfullchain\", \"key\": \"$_ckey\"} }" "$URL")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error: $_response"
         return 1
       fi
     else
       _response=$(_post "{\"cert\": \"$_cfullchain\", \"key\": \"$_ckey\"}" "$URL")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error: $_response"
         return 1
@@ -114,7 +128,7 @@ vault_deploy() {
     if [ -n "$VAULT_KV_V2" ]; then
       _info "Writing certificate to $URL/cert.pem"
       _response=$(_post "{\"data\": {\"value\": \"$_ccert\"}}" "$URL/cert.pem")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error writing cert.pem: $_response"
         return 1
@@ -122,7 +136,7 @@ vault_deploy() {
 
       _info "Writing key to $URL/cert.key"
       _response=$(_post "{\"data\": {\"value\": \"$_ckey\"}}" "$URL/cert.key")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error writing cert.key: $_response"
         return 1
@@ -130,7 +144,7 @@ vault_deploy() {
 
       _info "Writing CA certificate to $URL/ca.pem"
       _response=$(_post "{\"data\": {\"value\": \"$_cca\"}}" "$URL/ca.pem")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error writing ca.pem: $_response"
         return 1
@@ -138,7 +152,7 @@ vault_deploy() {
 
       _info "Writing full-chain certificate to $URL/fullchain.pem"
       _response=$(_post "{\"data\": {\"value\": \"$_cfullchain\"}}" "$URL/fullchain.pem")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error writing fullchain.pem: $_response"
         return 1
@@ -146,7 +160,7 @@ vault_deploy() {
     else
       _info "Writing certificate to $URL/cert.pem"
       _response=$(_post "{\"value\": \"$_ccert\"}" "$URL/cert.pem")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error writing cert.pem: $_response"
         return 1
@@ -154,7 +168,7 @@ vault_deploy() {
 
       _info "Writing key to $URL/cert.key"
       _response=$(_post "{\"value\": \"$_ckey\"}" "$URL/cert.key")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error writing cert.key: $_response"
         return 1
@@ -162,7 +176,7 @@ vault_deploy() {
 
       _info "Writing CA certificate to $URL/ca.pem"
       _response=$(_post "{\"value\": \"$_cca\"}" "$URL/ca.pem")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error writing ca.pem: $_response"
         return 1
@@ -170,7 +184,7 @@ vault_deploy() {
 
       _info "Writing full-chain certificate to $URL/fullchain.pem"
       _response=$(_post "{\"value\": \"$_cfullchain\"}" "$URL/fullchain.pem")
-      if [ "$?" != "0" ]; then return 1; fi
+      if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
       if echo "$_response" | grep -q '"errors":\['; then
         _err "Vault error writing fullchain.pem: $_response"
         return 1
@@ -183,14 +197,14 @@ vault_deploy() {
       _info "Updating CA certificate to $URL/chain.pem for backward compatibility"
       if [ -n "$VAULT_KV_V2" ]; then
         _response=$(_post "{\"data\": {\"value\": \"$_cca\"}}" "$URL/chain.pem")
-        if [ "$?" != "0" ]; then return 1; fi
+        if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
         if echo "$_response" | grep -q '"errors":\['; then
           _err "Vault error writing chain.pem: $_response"
           return 1
         fi
       else
         _response=$(_post "{\"value\": \"$_cca\"}" "$URL/chain.pem")
-        if [ "$?" != "0" ]; then return 1; fi
+        if [ "$?" != "0" ] || ! _vault_status_ok; then return 1; fi
         if echo "$_response" | grep -q '"errors":\['; then
           _err "Vault error writing chain.pem: $_response"
           return 1

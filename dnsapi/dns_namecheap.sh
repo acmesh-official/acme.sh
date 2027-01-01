@@ -20,6 +20,37 @@ NAMECHEAP_API="https://api.namecheap.com/xml.response"
 
 #Usage: dns_namecheap_add   _acme-challenge.www.domain.com   "XKrxpRBosdIKFzxW_CT3KLZNf6q0HG9i01zxXp5CPBs"
 dns_namecheap_add() {
+  _namecheap_retry _namecheap_add_txt "$1" "$2"
+}
+
+#Usage: fulldomain txtvalue
+#Remove the txt record after validation.
+dns_namecheap_rm() {
+  _namecheap_retry _namecheap_rm_txt "$1" "$2"
+}
+
+####################  Private functions below ##################################
+
+# The API allows 50 requests per minute. When it is rate limited, wait and run
+# the whole operation again, so that setHosts never sends an outdated host list.
+#Usage: _namecheap_retry function args...
+_namecheap_retry() {
+  _namecheap_retries=0
+  while true; do
+    _namecheap_limited=""
+    if "$@"; then
+      return 0
+    fi
+    if [ -z "$_namecheap_limited" ] || [ "$_namecheap_retries" -ge 3 ]; then
+      return 1
+    fi
+    _namecheap_retries=$(_math "$_namecheap_retries" + 1)
+    _info "Retrying in 60 seconds ($_namecheap_retries/3)."
+    _sleep 60
+  done
+}
+
+_namecheap_add_txt() {
   fulldomain=$1
   txtvalue=$2
 
@@ -46,9 +77,7 @@ dns_namecheap_add() {
   _set_namecheap_TXT "$_domain" "$_sub_domain" "$txtvalue"
 }
 
-#Usage: fulldomain txtvalue
-#Remove the txt record after validation.
-dns_namecheap_rm() {
+_namecheap_rm_txt() {
   fulldomain=$1
   txtvalue=$2
 
@@ -75,7 +104,6 @@ dns_namecheap_rm() {
   _del_namecheap_TXT "$_domain" "$_sub_domain" "$txtvalue"
 }
 
-####################  Private functions below ##################################
 #_acme-challenge.www.domain.com
 #returns
 # _sub_domain=_acme-challenge.www
@@ -218,11 +246,34 @@ _namecheap_set_publicip() {
 }
 
 _namecheap_post() {
+  # Rate limited: send nothing more until _namecheap_retry has waited.
+  if [ "$_namecheap_limited" ]; then
+    return 1
+  fi
   command=$1
   data="ApiUser=${NAMECHEAP_USERNAME}&ApiKey=${NAMECHEAP_API_KEY}&ClientIp=${_publicip}&UserName=${NAMECHEAP_USERNAME}&Command=${command}"
   _debug2 "_namecheap_post data" "$data"
-  response="$(_post "$data" "$NAMECHEAP_API" "" "POST")"
+  if ! response="$(_post "$data" "$NAMECHEAP_API" "" "POST")"; then
+    error="Cannot reach the Namecheap API."
+    _err "$error"
+    return 1
+  fi
   _debug2 response "$response"
+
+  # A rate limited request gets an HTML error page instead of an API reply.
+  if ! _contains "$response" "<ApiResponse"; then
+    _namecheap_limited=1
+    error="No API reply from Namecheap, possibly rate limited."
+    _err "$error"
+    return 1
+  fi
+
+  # A partial host list must never reach setHosts.
+  if ! _contains "$response" "</ApiResponse>"; then
+    error="Incomplete reply from the Namecheap API."
+    _err "$error"
+    return 1
+  fi
 
   if _contains "$response" "Status=\"ERROR\"" >/dev/null; then
     error=$(echo "$response" | _egrep_o ">.*<\\/Error>" | cut -d '<' -f 1 | tr -d '>')

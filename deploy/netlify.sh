@@ -55,9 +55,12 @@ netlify_deploy() {
     _debug Netlify_ACCESS_TOKEN "$Netlify_ACCESS_TOKEN"
     export _H1="Authorization: Bearer $Netlify_ACCESS_TOKEN"
     _response=$(_post "$_request_body" "https://api.netlify.com/api/v1/sites/$SITE_ID/ssl" "" "POST" "application/json")
+    _ret="$?"
+    _code="$(grep "^ *HTTP" "$HTTP_HEADER" | _tail_n 1 | sed "s/^ *//" | cut -d " " -f 2 | tr -d "\r\n")"
 
-    if _contains "$_response" "\"error\""; then
+    if [ "$_ret" != "0" ] || ! _startswith "$_code" "2" || _contains "$_response" "\"error\""; then
       _err "Error in deploying $_cdomain certificate to Netlify SITE_ID $SITE_ID."
+      _err "HTTP status: $_code"
       _err "$_response"
       return 1
     fi

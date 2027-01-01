@@ -1187,13 +1187,11 @@ _sign() {
     return 1
   fi
 
-  _sign_openssl="${ACME_OPENSSL_BIN:-openssl} dgst -sign $keyfile "
-
   if _isRSA "$keyfile" >/dev/null 2>&1; then
-    $_sign_openssl -$alg | _base64
+    ${ACME_OPENSSL_BIN:-openssl} dgst -sign "$keyfile" "-$alg" | _base64
   elif _isEcc "$keyfile" >/dev/null 2>&1; then
-    if ! _signedECText="$($_sign_openssl -sha$__ECC_KEY_LEN | ${ACME_OPENSSL_BIN:-openssl} asn1parse -inform DER)"; then
-      _err "Sign failed: $_sign_openssl"
+    if ! _signedECText="$(${ACME_OPENSSL_BIN:-openssl} dgst -sign "$keyfile" "-sha$__ECC_KEY_LEN" | ${ACME_OPENSSL_BIN:-openssl} asn1parse -inform DER)"; then
+      _err "Sign failed: ${ACME_OPENSSL_BIN:-openssl} dgst -sign $keyfile"
       _err "Key file: $keyfile"
       _err "Key content: $(wc -l <"$keyfile") lines"
       return 1
@@ -1848,7 +1846,7 @@ createDomainKey() {
   if [ ! -f "$CERT_KEY_PATH" ] || [ ! -s "$CERT_KEY_PATH" ] || ([ "$FORCE" ] && ! [ "$_ACME_IS_RENEW" ]) || [ "$Le_ForceNewDomainKey" = "1" ]; then
     if _createkey "$_cdl" "$CERT_KEY_PATH"; then
       _savedomainconf Le_Keylength "$_cdl"
-      _info "The domain key is here: $(__green $CERT_KEY_PATH)"
+      _info "The domain key is here: $(__green "$CERT_KEY_PATH")"
       return 0
     else
       _err "Cannot create domain key"
@@ -2143,18 +2141,10 @@ _date2time() {
 }
 
 #support the output format of openssl -enddate:
-#     Apr 01 08:10:33 2022 GMT   to   1641283833
+#     Apr 01 08:10:33 2022 GMT   to   1648800633
+#Not done with date(1): some BSD versions exit 0 with a wrong time here.
 _ssldate2time() {
-  #Linux
-  if date -u -d "$1" +"%s" 2>/dev/null; then
-    return
-  fi
-  #Solaris
-  if gdate -u -d "$1" +"%s" 2>/dev/null; then
-    return
-  fi
-  #Mac/BSD
-  if date -j -f "%b %d %T %Y %Z" "$1" +"%s" 2>/dev/null; then
+  if _httpdate2time "$(echo "$1" | tr -d '\r' | sed -e 's/  \([0-9]\) / 0\1 /' -e 's/^\([A-Za-z]*\) \([0-9]*\) \([0-9:]*\) \([0-9]*\) GMT$/Sun, \2 \1 \4 \3 GMT/')"; then
     return
   fi
   _err "Cannot parse _ssldate2time $1"
@@ -2766,29 +2756,34 @@ _get() {
     fi
     _debug "_WGET" "$_WGET"
     if [ "$onlyheader" ]; then
-      _wget_out="$($_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O /dev/null "$url" 2>&1)"
-      if _contains "$_WGET" " -d "; then
-        # Demultiplex wget debug output
-        echo "$_wget_out" >&2
-        echo "$_wget_out" | sed '/^[^ ][^ ]/d; /^ *$/d; s/^  //g' -
-      fi
+      # not -O /dev/null: wget2 prints the headers to stderr only with -O -
+      $_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O - "$url" 2>"$HTTP_HEADER" >/dev/null
     else
       $_WGET --user-agent="$USER_AGENT" --header "$_H5" --header "$_H4" --header "$_H3" --header "$_H2" --header "$_H1" -S -O - "$url" 2>"$HTTP_HEADER"
-      if _contains "$_WGET" " -d "; then
-        # Demultiplex wget debug output
-        cat "$HTTP_HEADER" >&2
-        _sed_i '/^[^ ][^ ]/d; /^ *$/d' "$HTTP_HEADER"
-      fi
-      if [ "$_ACME_WGET2" ]; then
-        _wget2_fix_header
-      fi
-      # remove leading whitespaces from header to match curl format
-      _sed_i 's/^  //g' "$HTTP_HEADER"
     fi
     ret=$?
-    if [ "$ret" = "8" ]; then
+    # busybox wget returns 1 for every error, also when the server answered with an error status
+    if [ "$ret" = "1" ] && grep "^wget: server returned error" "$HTTP_HEADER" >/dev/null; then
+      ret=8
+    fi
+    if _contains "$_WGET" " -d "; then
+      # Demultiplex wget debug output
+      cat "$HTTP_HEADER" >&2
+      _sed_i '/^[^ ][^ ]/d; /^ *$/d' "$HTTP_HEADER"
+    fi
+    if [ "$_ACME_WGET2" ]; then
+      _wget2_fix_header
+    fi
+    # remove leading whitespaces from header to match curl format
+    _sed_i 's/^  //g' "$HTTP_HEADER"
+    if [ "$onlyheader" ]; then
+      # without the error messages of busybox wget
+      grep -v "^wget: " "$HTTP_HEADER"
+    fi
+    # wget returns 6 instead of 8 when the server answered with 401
+    if [ "$ret" = "8" ] || [ "$ret" = "6" ]; then
+      _debug "wget returned $ret as the server returned an error response. Let's process the response later."
       ret=0
-      _debug "wget returned 8 as the server returned a 'Bad Request' response. Let's process the response later."
     fi
     if [ "$ret" != "0" ]; then
       _err "Please refer to https://www.gnu.org/software/wget/manual/html_node/Exit-Status.html for error code: $ret"
@@ -4745,6 +4740,11 @@ _on_issue_err() {
         uri=$(echo "$ventry" | cut -d "$sep" -f 3)
         vtype=$(echo "$ventry" | cut -d "$sep" -f 4)
         _currentRoot=$(echo "$ventry" | cut -d "$sep" -f 5)
+        #a verified domain has no pending authz to flush, and its uri is empty
+        #or left over from the domain before it
+        if [ "$keyauthorization" = "$STATE_VERIFIED" ]; then
+          continue
+        fi
         __trigger_validation "$uri" "$keyauthorization"
       done
     )
@@ -5523,21 +5523,25 @@ _ns_purge_cf() {
   _debug2 response "$response"
 }
 
-#checks if cf server is available
-_ns_is_available_cf() {
-  if _get "https://cloudflare-dns.com" "" 10 >/dev/null; then
-    return 0
-  else
+#endpoint
+#checks if the doh server answers a real query on the endpoint the lookups use
+_ns_is_available_impl() {
+  _ns_a_ep="$1"
+  _debug2 "_ns_a_ep" "$_ns_a_ep"
+  if ! _ns_a_resp="$(_H1="accept: application/dns-json" _get "$_ns_a_ep?name=example.com&type=A" "" 10)"; then
     return 1
   fi
+  _debug2 "_ns_a_resp" "$_ns_a_resp"
+  _contains "$_ns_a_resp" '"Status": *0[,}]'
+}
+
+#checks if cf server is available
+_ns_is_available_cf() {
+  _ns_is_available_impl "https://cloudflare-dns.com/dns-query"
 }
 
 _ns_is_available_google() {
-  if _get "https://dns.google" "" 10 >/dev/null; then
-    return 0
-  else
-    return 1
-  fi
+  _ns_is_available_impl "https://dns.google/resolve"
 }
 
 #domain, type
@@ -5549,11 +5553,7 @@ _ns_lookup_google() {
 }
 
 _ns_is_available_ali() {
-  if _get "https://dns.alidns.com" "" 10 >/dev/null; then
-    return 0
-  else
-    return 1
-  fi
+  _ns_is_available_impl "https://dns.alidns.com/resolve"
 }
 
 #domain, type
@@ -5565,11 +5565,7 @@ _ns_lookup_ali() {
 }
 
 _ns_is_available_dp() {
-  if _get "https://doh.pub" "" 10 >/dev/null; then
-    return 0
-  else
-    return 1
-  fi
+  _ns_is_available_impl "https://doh.pub/dns-query"
 }
 
 #dnspod
@@ -5704,7 +5700,7 @@ _check_dns_entries() {
 _get_chain_issuers() {
   _cfile="$1"
   if _contains "$(${ACME_OPENSSL_BIN:-openssl} help crl2pkcs7 2>&1)" "Usage: crl2pkcs7" || _contains "$(${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -help 2>&1)" "Usage: crl2pkcs7" || _contains "$(${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 help 2>&1)" "unknown option help"; then
-    ${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -nocrl -certfile $_cfile | ${ACME_OPENSSL_BIN:-openssl} pkcs7 -print_certs -text -noout | grep -i 'Issuer:' | _egrep_o "CN *=[^,]*" | cut -d = -f 2
+    ${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -nocrl -certfile "$_cfile" | ${ACME_OPENSSL_BIN:-openssl} pkcs7 -print_certs -text -noout | grep -i 'Issuer:' | _egrep_o "CN *=[^,]*" | cut -d = -f 2
   else
     _cindex=1
     for _startn in $(grep -n -- "$BEGIN_CERT" "$_cfile" | cut -d : -f 1); do
@@ -5724,7 +5720,7 @@ _get_chain_issuers() {
 _get_chain_subjects() {
   _cfile="$1"
   if _contains "$(${ACME_OPENSSL_BIN:-openssl} help crl2pkcs7 2>&1)" "Usage: crl2pkcs7" || _contains "$(${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -help 2>&1)" "Usage: crl2pkcs7" || _contains "$(${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 help 2>&1)" "unknown option help"; then
-    ${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -nocrl -certfile $_cfile | ${ACME_OPENSSL_BIN:-openssl} pkcs7 -print_certs -text -noout | grep -i 'Subject:' | _egrep_o "CN *=[^,]*" | cut -d = -f 2
+    ${ACME_OPENSSL_BIN:-openssl} crl2pkcs7 -nocrl -certfile "$_cfile" | ${ACME_OPENSSL_BIN:-openssl} pkcs7 -print_certs -text -noout | grep -i 'Subject:' | _egrep_o "CN *=[^,]*" | cut -d = -f 2
   else
     _cindex=1
     for _startn in $(grep -n -- "$BEGIN_CERT" "$_cfile" | cut -d : -f 1); do
@@ -5744,7 +5740,7 @@ _get_chain_subjects() {
 _match_issuer() {
   _cfile="$1"
   _missuer="$2"
-  _fissuers="$(_get_chain_issuers $_cfile)"
+  _fissuers="$(_get_chain_issuers "$_cfile")"
   _debug2 _fissuers "$_fissuers"
   _rootissuer="$(echo "$_fissuers" | _lower_case | _tail_n 1)"
   _debug2 _rootissuer "$_rootissuer"
@@ -7014,9 +7010,9 @@ $_authorizations_map"
         fi
         if _match_issuer "$_relfullchain" "$_preferred_chain"; then
           _info "Matched issuer in: $rel"
-          cat $_relcert >"$CERT_PATH"
-          cat $_relfullchain >"$CERT_FULLCHAIN_PATH"
-          cat $_relca >"$CA_CERT_PATH"
+          cat "$_relcert" >"$CERT_PATH"
+          cat "$_relfullchain" >"$CERT_FULLCHAIN_PATH"
+          cat "$_relca" >"$CA_CERT_PATH"
           rm -f "$_relcert"
           rm -f "$_relfullchain"
           rm -f "$_relca"
@@ -8611,7 +8607,7 @@ remove() {
   fi
 
   if mv "$DOMAIN_CONF" "$_removed_conf"; then
-    _info "$Le_Domain has been removed. The key and cert files are in $(__green $DOMAIN_PATH)"
+    _info "$Le_Domain has been removed. The key and cert files are in $(__green "$DOMAIN_PATH")"
     _info "You can remove them by yourself."
     return 0
   else
@@ -8970,7 +8966,8 @@ _setShebang() {
     _usage "Usage: file shebang"
     return 1
   fi
-  cp "$_file" "$_file.tmp"
+  # Without the copy the next line would leave only the shebang.
+  cp "$_file" "$_file.tmp" || return 1
   echo "$_shebang" >"$_file"
   sed -n 2,99999p "$_file.tmp" >>"$_file"
   rm -f "$_file.tmp"
@@ -9133,6 +9130,11 @@ install() {
     fi
 
     _info "Installed to $LE_WORKING_DIR/$PROJECT_ENTRY"
+
+    if [ ! -x /usr/bin/env ]; then
+      # The cron job runs this copy directly.
+      _setShebang "$LE_WORKING_DIR/$PROJECT_ENTRY" "#!/bin/sh" || return 1
+    fi
 
     if [ -f "$PROJECT_ENTRY.completion" ]; then
       cp "$PROJECT_ENTRY.completion" "$LE_WORKING_DIR/"
@@ -9324,6 +9326,7 @@ _send_notify() {
     _debug "Found $_n_hook_file for $_n_hook"
     if [ -z "$_n_hook_file" ]; then
       _err "Cannot find the hook file for $_n_hook"
+      _send_err=1
       continue
     fi
     if ! (
@@ -9647,6 +9650,11 @@ installOnline() {
     fi
 
     cd "$PROJECT_NAME-$_branch"
+    if [ ! -x /usr/bin/env ]; then
+      # A router may have no /usr/bin/env, and a read-only /usr to add it to.
+      # https://github.com/acmesh-official/acme.sh/issues/7546
+      _setShebang "$PROJECT_ENTRY" "#!/bin/sh"
+    fi
     chmod +x $PROJECT_ENTRY
     ./$PROJECT_ENTRY --install "$@"
     _install_rc="$?"

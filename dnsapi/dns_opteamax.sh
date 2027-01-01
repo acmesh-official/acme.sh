@@ -4,13 +4,19 @@ dns_opteamax_info='Opteamax.de
 Site: opteamax.de
 Docs: github.com/acmesh-official/acme.sh/wiki/dnsapi2#dns_opteamax
 Options:
- OPTEAMAX_Token API token. Create it in the customer panel under "API-Tokens"; it starts with "oxt_".
- OPTEAMAX_Api API endpoint. Default "https://api.opteam.ax/api/v2". Optional.
+ OPTEAMAX_Token API token. Create it in the customer panel under "API-Tokens" (it starts with "oxt_"), or on your own API server.
+ OPTEAMAX_Api API endpoint, including the version path. Default "https://api.opteam.ax/api/v2". Optional. Set it to use your own server running dnsmanager (github.com/opteamax/dnsmanager), e.g. "https://dns-api.example.com/api/v2".
 Issues: github.com/acmesh-official/acme.sh/issues/7245
 Author: Jens Ott <jo@opteamax.de>
 '
 
 OPTEAMAX_Api_Default="https://api.opteam.ax/api/v2"
+
+# Lifetime of a challenge record. The API deletes the record on its own once
+# this has passed, so a run that dies before dns_opteamax_rm (killed, crashed,
+# network gone) does not leave stale TXT records in the zone. An hour is far
+# longer than any validation takes.
+OPTEAMAX_Valid_For="1h"
 
 ######## Public functions #####################
 
@@ -33,7 +39,7 @@ dns_opteamax_add() {
   _debug _domain_id "$_domain_id"
 
   _info "Adding the TXT record"
-  _opteamax_body="{\"type\":\"TXT\",\"name\":\"$fulldomain.\",\"content\":\"$txtvalue\",\"ttl\":300}"
+  _opteamax_body="{\"type\":\"TXT\",\"name\":\"$fulldomain.\",\"content\":\"$txtvalue\",\"ttl\":300,\"valid_for\":\"$OPTEAMAX_Valid_For\"}"
   if ! _opteamax_rest POST "/dns/domains/$_domain_id/records/" "$_opteamax_body"; then
     return 1
   fi
@@ -110,8 +116,10 @@ _opteamax_init() {
 
   if [ -z "$OPTEAMAX_Token" ]; then
     _err "You have not set OPTEAMAX_Token yet."
-    _err "Create an API token in the customer panel under \"API-Tokens\" and export it:"
+    _err "Create an API token in the customer panel under \"API-Tokens\" (or on your own API server) and export it:"
     _err "export OPTEAMAX_Token=\"oxt_...\""
+    _err "For your own server, also export its endpoint:"
+    _err "export OPTEAMAX_Api=\"https://dns-api.example.com/api/v2\""
     return 1
   fi
 

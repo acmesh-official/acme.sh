@@ -44,9 +44,12 @@ cachefly_deploy() {
   _debug CACHEFLY_TOKEN "$CACHEFLY_TOKEN"
   export _H1="Authorization: Bearer $CACHEFLY_TOKEN"
   _response=$(_post "$_request_body" "$CACHEFLY_API_BASE/certificates" "" "POST" "application/json")
+  _ret="$?"
+  _code="$(grep "^ *HTTP" "$HTTP_HEADER" | _tail_n 1 | sed "s/^ *//" | cut -d " " -f 2 | tr -d "\r\n")"
 
-  if _contains "$_response" "message"; then
+  if [ "$_ret" != "0" ] || ! _startswith "$_code" "2" || _contains "$_response" "message"; then
     _err "Error in deploying $_cdomain certificate to CacheFly."
+    _err "HTTP status: $_code"
     _err "$_response"
     return 1
   fi

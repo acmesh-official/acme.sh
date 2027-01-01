@@ -137,6 +137,12 @@ smtp_send() {
   _debug SMTP_SUBJECT "$SMTP_SUBJECT"
   _debug SMTP_CONTENT "$SMTP_CONTENT"
 
+  # Some servers (e.g., Gmail) reject messages without a Message-ID.
+  # (Keep it short: older Python 3 versions corrupt a long one when folding headers.)
+  _smtp_msgid="$(${ACME_OPENSSL_BIN:-openssl} rand -hex 8 2>/dev/null)" || _smtp_msgid="$(_time).$$"
+  SMTP_MESSAGE_ID="<$_smtp_msgid@${SMTP_FROM##*@}>"
+  _debug SMTP_MESSAGE_ID "$SMTP_MESSAGE_ID"
+
   # Send the message:
   case "$(basename "$SMTP_BIN")" in
   curl) _smtp_send=_smtp_send_curl ;;
@@ -238,6 +244,7 @@ _smtp_raw_message() {
   echo "To: $SMTP_TO"
   echo "Subject: $(_mime_encoded_word "$SMTP_SUBJECT")"
   echo "Date: $(_rfc2822_date)"
+  echo "Message-ID: $SMTP_MESSAGE_ID"
   echo "Content-Type: text/plain; charset=utf-8"
   echo "X-Mailer: $SMTP_X_MAILER"
   echo
@@ -308,6 +315,7 @@ username = """$SMTP_USERNAME"""
 password = """$SMTP_PASSWORD"""
 timeout=int("""$SMTP_TIMEOUT""")  # seconds
 x_mailer="""$SMTP_X_MAILER"""
+message_id="""$SMTP_MESSAGE_ID"""
 
 from_email="""$SMTP_FROM"""
 to_emails="""$SMTP_TO"""  # can be comma-separated
@@ -324,6 +332,7 @@ msg["Subject"] = subject
 msg["From"] = from_email
 msg["To"] = to_emails
 msg["Date"] = rfc2822_date(localtime=True)
+msg["Message-ID"] = message_id
 msg["X-Mailer"] = x_mailer
 
 smtp = None

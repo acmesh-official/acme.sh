@@ -100,13 +100,20 @@ EOF
 
   _H1="Authorization: Bearer $FGT_TOKEN"
   _fortigate_response=$(_post "$_fortigate_payload" "$_fortigate_url" "" "PUT" "application/json")
+  _debug "FortiGate API Response: $_fortigate_response"
 
   _fortigate_parse_response "$_fortigate_response" "Assigning active certificate" || return 1
 }
 
-# Function to clean up the previously deployed certificate
+# Function to save the name of the new certificate and clean up the previously deployed one
 _fortigate_cleanup_previous_certificate() {
   _getdeployconf FGT_LAST_CERT
+  # Older versions saved the name before FortiGate cut it to 35 characters.
+  FGT_LAST_CERT="$(echo "$FGT_LAST_CERT" | cut -c 1-35)"
+
+  # Save the new name before the deletion: if that fails (e.g. the certificate is already gone),
+  # the next deployment must not try to delete the same certificate again.
+  _savedeployconf "FGT_LAST_CERT" "$_fortigate_cert_name" 1
 
   if [ -n "$FGT_LAST_CERT" ] && [ "$FGT_LAST_CERT" != "$_fortigate_cert_name" ]; then
     _debug "Found previously deployed certificate: $FGT_LAST_CERT. Deleting it."
@@ -124,8 +131,11 @@ _fortigate_cleanup_previous_certificate() {
 
 # Main deploy-hook function
 fortigate_deploy() {
-  # Include date and time to ensure unique names.
-  _fortigate_cert_name="$(echo "$1" | sed 's/*/WILDCARD_/g')_$(date -u +"%Y-%m-%d_%H-%M-%S")"
+  # Include date and time to ensure unique names. FortiGate cuts names to 35 characters:
+  # 15 of the domain (in its ASCII form, so that no character is split) and 20 of the time.
+  _fortigate_domain="$(_idn "$1")"
+  _fortigate_domain="$(echo "$_fortigate_domain" | sed 's/*/WILDCARD_/g' | cut -c 1-15)"
+  _fortigate_cert_name="${_fortigate_domain}_$(date -u +"%Y-%m-%d_%H-%M-%S")"
   _fortigate_ckey="$2"
   _fortigate_ccert="$3"
   _fortigate_cca="$4"
@@ -178,7 +188,4 @@ fortigate_deploy() {
 
   # Delete the previously deployed certificate only after successful activation.
   _fortigate_cleanup_previous_certificate || return 1
-
-  # Save the new certificate name for cleanup during the next deployment.
-  _savedeployconf "FGT_LAST_CERT" "$_fortigate_cert_name" 1
 }
