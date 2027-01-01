@@ -63,9 +63,10 @@ _ali_cas_run() {
   HTTP_HEADER=$(_mktemp_secure "") || return 1
   trap 'rm -f "$HTTP_HEADER"' EXIT
   trap 'exit 1' HUP INT TERM
+  # Keep the requested bindings for retries even if ListCname fails.
+  ALIYUN_OSS_BINDINGS=$(printf '%s' "$ALIYUN_OSS_BINDINGS" | tr '\r\n\t\013\014' '     ') || return 1
+  _ali_cas_store ALIYUN_OSS_BINDINGS "$ALIYUN_OSS_BINDINGS" || return 1
   _ali_cas_oss_preflight || return 1
-  # Keep validated targets for renewal even if the first upload fails.
-  _ali_cas_store ALIYUN_OSS_BINDINGS "$_oss_targets" || return 1
   _ali_cas_ensure_certificate || return 1
   _ali_cas_oss_bind
 }
@@ -224,16 +225,13 @@ _ali_cas_cert_id() {
 _ali_cas_oss_preflight() {
   _oss_plan=
   _oss_seen=
-  _oss_targets=
-  _bindings=$(printf '%s' "$ALIYUN_OSS_BINDINGS" | tr '\r\n\t\013\014' '     ') || return 1
-  for _item in $_bindings; do
+  for _item in $ALIYUN_OSS_BINDINGS; do
     _ali_cas_oss_parse "$_item" || return 1
     _item=$(printf "%s" "$_item" | _lower_case) || return 1
     # Public and internal endpoints share a CNAME. Keep the first endpoint.
     _binding_id="$_oss_bucket@$_oss_region:${_item#*:}"
     case " $_oss_seen " in *" $_binding_id "*) continue ;; esac
     _oss_seen="$_oss_seen $_binding_id"
-    _oss_targets="${_oss_targets:+$_oss_targets }$_item"
     _info "Checking OSS $_oss_domain"
     _xml=$(_ali_cas_oss_cname_request GET '') || return 1
     _prev=$(printf '%s' "$_xml" | _ali_cas_oss_previous "$_oss_domain") ||
