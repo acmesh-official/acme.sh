@@ -353,7 +353,7 @@ _autodns_zone_update() {
 _autodns_zone_cleanup() {
   request_data="$(_build_zone_update_xml "$1" "$2" "$3" "$4")" || return 1
   # replace 'rr_add>' with 'rr_rem>' in request_data
-  request_data="$(printf -- "%s" "$request_data" | sed 's/rr_add>/rr_rem>/g')"
+  request_data="$(printf "%s\n" "$request_data" | sed 's/rr_add>/rr_rem>/g')"
   autodns_response="$(_autodns_api_call "$request_data")"
   ret="$?"
 
