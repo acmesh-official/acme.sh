@@ -9,32 +9,42 @@
 _notily_json_string() {
   _notily_count=0
   _notily_limit="$2"
+  _notily_hex=""
+  _notily_last_line=""
+  _notily_truncated=""
   for _notily_byte in $(printf '%s' "$1" | _hex_dump | _lower_case); do
     case "$_notily_byte" in
     [89ab][0-9a-f]) ;;
     *)
       _notily_count=$((_notily_count + 1))
       if [ "$_notily_count" -gt "$_notily_limit" ]; then
+        _notily_truncated=1
         break
       fi
       ;;
     esac
     case "$_notily_byte" in
-    22) printf '%s' '5c22' ;;
-    5c) printf '%s' '5c5c' ;;
-    0[0-9a-f] | 1[0-9a-f]) printf '%s' "\\u00$_notily_byte" | _hex_dump | tr -d ' ' ;;
-    *) printf '%s' "$_notily_byte" ;;
+    22) _notily_hex="$_notily_hex"5c22 ;;
+    5c) _notily_hex="$_notily_hex"5c5c ;;
+    0a)
+      _notily_last_line="$_notily_hex"
+      _notily_hex="$_notily_hex"5c6e
+      ;;
+    0[0-9a-f] | 1[0-9a-f]) _notily_hex="$_notily_hex$(printf '%s' "\\u00$_notily_byte" | _hex_dump | tr -d ' ')" ;;
+    *) _notily_hex="$_notily_hex$_notily_byte" ;;
     esac
-  done | _h2b
+  done
+  # Prefer the last complete line; a single long line still uses the limit.
+  if [ "$3" ] && [ "$_notily_truncated" ] && [ "$_notily_last_line" ]; then
+    _notily_hex="$_notily_last_line"
+  fi
+  printf '%s' "$_notily_hex" | _h2b
 }
 
 # subject content statusCode
 notily_send() (
-  # Do not let debug traces or account config logging reveal credentials.
-  # These variables are consumed by the sourced acme.sh helpers.
-  export DEBUG=0 LOG_LEVEL=0 SYS_LOG=0
-  NOTILY_API_TOKEN="${NOTILY_API_TOKEN:-$(_readaccountconf_mutable NOTILY_API_TOKEN)}"
-  NOTILY_RECIPIENT="${NOTILY_RECIPIENT:-$(_readaccountconf_mutable NOTILY_RECIPIENT)}"
+  NOTILY_API_TOKEN="${NOTILY_API_TOKEN:-$(DEBUG=0 LOG_LEVEL=0 SYS_LOG=0 _readaccountconf_mutable NOTILY_API_TOKEN)}"
+  NOTILY_RECIPIENT="${NOTILY_RECIPIENT:-$(DEBUG=0 LOG_LEVEL=0 SYS_LOG=0 _readaccountconf_mutable NOTILY_RECIPIENT)}"
 
   case "$NOTILY_API_TOKEN" in
   '' | *[!A-Za-z0-9._~+=/-]*)
@@ -59,31 +69,34 @@ notily_send() (
     _err "Notily notification configuration requires an account configuration file."
     return 1
   fi
-  _saveaccountconf_mutable NOTILY_API_TOKEN "$NOTILY_API_TOKEN"
-  _saveaccountconf_mutable NOTILY_RECIPIENT "$NOTILY_RECIPIENT"
+  # The upstream config helper can log saved credentials at high verbosity.
+  DEBUG=0 LOG_LEVEL=0 SYS_LOG=0 _saveaccountconf_mutable NOTILY_API_TOKEN "$NOTILY_API_TOKEN"
+  DEBUG=0 LOG_LEVEL=0 SYS_LOG=0 _saveaccountconf_mutable NOTILY_RECIPIENT "$NOTILY_RECIPIENT"
 
   _notily_title="$(_notily_json_string "$1" 200)"
-  _notily_content="$(_notily_json_string "$2" 1000)"
+  _notily_content="$(_notily_json_string "$2" 1000 lines)"
   _notily_data="{\"to\":[\"$NOTILY_RECIPIENT\"],\"title\":\"$_notily_title\",\"content\":\"$_notily_content\"}"
 
-  # Reinitialize HTTP settings for this request only; require TLS validation,
-  # disable redirects and avoid retrying a possibly accepted notification.
-  export HTTPS_INSECURE="" ACME_HTTP_NO_REDIRECTS=1
-  __HTTP_INITIALIZED=""
-  _ACME_CURL=""
-  _ACME_WGET=""
-  HTTP_HEADER="$(_mktemp)"
-  if [ -z "$HTTP_HEADER" ]; then
-    _err "Cannot allocate Notily HTTP response headers."
-    return 1
+  # Preserve native HTTP configuration, including proxies and user-selected
+  # --insecure. The helper's level-2 body log and wire traces can expose the
+  # recipient and Bearer token. Limit only this credential-bearing request
+  # to safe diagnostics; the hook's final API error still uses normal logs.
+  _notily_debug="$DEBUG"
+  _notily_log="$LOG_LEVEL"
+  _notily_syslog="$SYS_LOG"
+  if [ "${DEBUG:-0}" -ge 2 ]; then
+    DEBUG=1
   fi
-  trap 'rm -f "$HTTP_HEADER"' EXIT
+  if [ "${LOG_LEVEL:-0}" -ge 2 ]; then
+    LOG_LEVEL=1
+  fi
+  SYS_LOG=0
   _inithttp
-  if [ "$_ACME_CURL" ]; then
-    _ACME_CURL="curl -q ${_ACME_CURL#curl } --retry 0 --connect-timeout 10 --max-time 30"
-  fi
+  # acme.sh may have initialized diagnostic flags before calling this hook.
+  # Remove only its generated trace flags in this subshell.
+  _ACME_CURL="$(printf '%s' "$_ACME_CURL" | sed 's/ --trace-ascii [^ ]* / /g' | sed 's/ --trace-ascii [^ ]*$//')"
   if [ "$_ACME_WGET" ]; then
-    _ACME_WGET="$_ACME_WGET --tries=1 --timeout=30"
+    _ACME_WGET="$(printf '%s ' "$_ACME_WGET" | sed 's/ -d / /g')"
   fi
   _H1="Authorization: Bearer $NOTILY_API_TOKEN"
   _H2=""
@@ -92,6 +105,9 @@ notily_send() (
   _H5=""
   _notily_response="$(_post "$_notily_data" "https://api.notily.app/api/v1/messages" "" POST "application/json")"
   _notily_ret="$?"
+  DEBUG="$_notily_debug"
+  LOG_LEVEL="$_notily_log"
+  SYS_LOG="$_notily_syslog"
   _notily_http="$(sed -n 's/^HTTP\/[^ ]* \([0-9][0-9][0-9]\).*$/\1/p' "$HTTP_HEADER" | _tail_n 1)"
 
   if [ "$_notily_ret" != "0" ]; then
@@ -99,22 +115,21 @@ notily_send() (
     return 1
   fi
   if [ "$_notily_http" != "202" ]; then
-    _err "Notily API rejected the notification (HTTP ${_notily_http:-unknown})."
+    # Only report known API codes, not arbitrary bodies or recipient details.
+    _notily_code=""
+    for _notily_known in invalid_token invalid_message invalid_workspace workspace_access_required invalid_recipient recipient_not_found empty_destination invalid_text title_too_long content_too_long messages_daily_limit messages_monthly_limit sender_paused sending_disabled endpoint_plan_limit internal_error rate_limited delivery_errors; do
+      if _contains "$_notily_response" "\"$_notily_known\""; then
+        _notily_code="$_notily_known"
+        break
+      fi
+    done
+    _err "Notily API rejected the notification (HTTP ${_notily_http:-unknown}${_notily_code:+, $_notily_code})."
     return 1
   fi
-  # The API places its overall status before the per-recipient results.
-  _notily_status="$(printf '%s' "$_notily_response" | tr -d '\r\n' | sed 's/"to"[[:space:]]*:.*//' | _egrep_o '"status"[[:space:]]*:[[:space:]]*"[^"]*"' | _head_n 1 | sed 's/^.*:[[:space:]]*"\([^"]*\)"$/\1/')"
-  case "$_notily_status" in
-  accepted)
-    _info "Notily accepted the notification for delivery."
-    return 0
-    ;;
-  delivery_errors)
+  if _contains "$_notily_response" '"delivery_errors"'; then
     _err "Notily reported partial delivery errors. Do not resend accepted recipients."
-    ;;
-  *)
-    _err "Notily returned an unexpected notification status."
-    ;;
-  esac
-  return 1
+    return 1
+  fi
+  _info "Notily accepted the notification for delivery."
+  return 0
 )
