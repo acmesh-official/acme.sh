@@ -55,6 +55,14 @@ dns_vercel_rm() {
   fulldomain=$1
   txtvalue=$2
 
+  VERCEL_TOKEN="${VERCEL_TOKEN:-$(_readaccountconf_mutable VERCEL_TOKEN)}"
+
+  if [ -z "$VERCEL_TOKEN" ]; then
+    VERCEL_TOKEN=""
+    _err "You have not set the Vercel API token yet."
+    return 1
+  fi
+
   if ! _get_root "$fulldomain"; then
     _err "invalid domain"
     return 1
